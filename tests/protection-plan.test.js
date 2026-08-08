@@ -98,12 +98,7 @@ test('identifies policy conflicts and explains that the first active policy wins
 
 test('keeps the winning policy source range when nested detections overlap', () => {
   const text = 'Alice Chen joined.';
-  const graph = {
-    nodes: [
-      { id: 'Alice', type: 'person' },
-      { id: 'Alice Chen', type: 'person' },
-    ],
-  };
+  const graph = { nodes: [] };
   const exactPolicy = {
     id: 30,
     done: true,
@@ -115,13 +110,15 @@ test('keeps the winning policy source range when nested detections overlap', () 
     id: 31,
     done: true,
     method: 'mask',
-    fields: [{ type: 'type', data: [{ label: 'pos', val: 'person' }] }],
+    fields: [{ type: 'label_pos', data: [{ val: 'Alice Chen' }] }],
   };
   const plan = buildProtectionPlan({ text, graph, policies: [exactPolicy, typePolicy] });
 
   assert.equal(plan.matches.length, 1);
   assert.equal(plan.matches[0].original, 'Alice');
   assert.equal(plan.matches[0].winner.id, 30);
+  assert.deepEqual(plan.matches[0].competingPolicies.map(policy => policy.id), [31]);
+  assert.ok(plan.matches[0].risks.some(risk => risk.code === 'conflict'));
 });
 
 test('Allow always values and policy exceptions suppress all matching policies', () => {

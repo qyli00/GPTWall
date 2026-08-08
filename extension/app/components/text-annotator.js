@@ -85,19 +85,19 @@ function render() {
   bindEvents();
 }
 
-function buildAnnotatedHtml(text, prompt, posExamples, negExamples, suggestions, currentTransform, records) {
+export function buildAnnotatedHtml(text, prompt, posExamples, negExamples, suggestions, currentTransform, records) {
   const spans = [];
 
   for (const record of records) {
     if (!record.done) continue;
-    for (const value of getTargets(prompt.graph, record)) {
+    for (const value of getTargets(prompt.graph, record, prompt.prompt)) {
       spans.push({ text: value, cls: 'effect', priority: 1 });
     }
   }
 
   const activeSuggestion = suggestions.find(suggestion => suggestion.id === currentTransform);
   if (activeSuggestion) {
-    for (const value of getTargets(prompt.graph, activeSuggestion)) {
+    for (const value of getTargets(prompt.graph, activeSuggestion, prompt.prompt)) {
       spans.push({ text: value, cls: 'predict', priority: 2 });
     }
   }

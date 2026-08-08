@@ -36,7 +36,9 @@
   let bypassUntil = 0;
   let backendModulePromise = null;
   let planModulePromise = null;
-  let conversationKey = `${location.pathname}${location.search}`;
+  const conversationTools = window.__gptwall_conversations;
+  let conversationIdentity = conversationTools.getConversationIdentity(location);
+  let canonicalizationDeadline = 0;
   let liveLintPlan = { text: '', matches: [], conflictCount: 0, reviewCount: 0, hasRisks: false };
   let lintTimer = null;
   let lintGeneration = 0;
@@ -116,25 +118,35 @@
 
     // Re-hook periodically since SPAs rebuild both composers and send buttons.
     setInterval(() => {
-      const nextConversationKey = `${location.pathname}${location.search}`;
-      if (nextConversationKey !== conversationKey) {
-        conversationKey = nextConversationKey;
-        forwardMap.clear();
-        reverseMap.clear();
-        anonCounters = {};
-        approvedValues.clear();
-        approvedDecisionKeys.clear();
-        allowOnceMatchIds.clear();
-        pendingReview = false;
-        protectedSnapshot = '';
-        closeReview();
-        clearLiveHighlights();
-        scheduleLiveLint();
-        updateToolbar();
+      const nextIdentity = conversationTools.getConversationIdentity(location);
+      if (nextIdentity.key !== conversationIdentity.key) {
+        const shouldReset = conversationTools.shouldResetConversation(
+          conversationIdentity,
+          nextIdentity,
+          canonicalizationDeadline,
+        );
+        conversationIdentity = nextIdentity;
+        canonicalizationDeadline = 0;
+        if (shouldReset) resetConversationState();
       }
       hookInput();
       if (!document.contains(toolbarEl)) createToolbar();
     }, 2000);
+  }
+
+  function resetConversationState() {
+    forwardMap.clear();
+    reverseMap.clear();
+    anonCounters = {};
+    approvedValues.clear();
+    approvedDecisionKeys.clear();
+    allowOnceMatchIds.clear();
+    pendingReview = false;
+    protectedSnapshot = '';
+    closeReview();
+    clearLiveHighlights();
+    scheduleLiveLint();
+    updateToolbar();
   }
 
   // ─── Input Interception ──────────────────────────────────────────────────────
@@ -201,6 +213,7 @@
         closeReview();
       }
       if (!needsProcessing()) {
+        armCanonicalization();
         pendingReview = false;
         updateToolbar();
         return; // already clean — let send through
@@ -233,6 +246,7 @@
       closeReview();
     }
     if (!needsProcessing()) {
+      armCanonicalization();
       pendingReview = false;
       updateToolbar();
       return; // already clean — let send through
@@ -338,8 +352,13 @@
       showNotification('No sensitive data found — send again to continue.');
       return;
     }
+    armCanonicalization();
     bypassUntil = Date.now() + 800;
     setTimeout(() => sendButton.click(), 0);
+  }
+
+  function armCanonicalization() {
+    canonicalizationDeadline = conversationTools.getCanonicalizationDeadline(conversationIdentity);
   }
 
   // ─── Template Autocomplete ────────────────────────────────────────────────────

@@ -25,6 +25,19 @@ test('loadDataset normalizes incomplete rows and gives each row a stable unique 
   assert.deepEqual(prompts[2].graph, { nodes: [], edges: [] });
 });
 
+test('loadDataset accepts the documented prompts object wrapper', () => {
+  reset();
+  loadDataset({
+    prompts: [
+      { id: 'wrapped', title: 'Wrapped prompt', prompt: 'Imported from an object.' },
+    ],
+  });
+
+  assert.equal(getState().prompts.length, 1);
+  assert.equal(getState().prompts[0].id, 'wrapped');
+  assert.equal(getState().prompts[0].prompt, 'Imported from an object.');
+});
+
 test('editing a policy updates it in place and preserves it until save', () => {
   reset();
   addRecord({ id: 7, method: 'mask', fields: [], done: true });

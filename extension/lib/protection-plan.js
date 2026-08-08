@@ -199,8 +199,14 @@ function selectCandidateGroups(candidates) {
   });
   const selected = [];
   for (const group of rankedGroups) {
-    if (selected.some(existing => group.start < existing.end && group.end > existing.start)) continue;
-    selected.push(group);
+    const overlapping = selected.filter(existing => group.start < existing.end && group.end > existing.start);
+    if (overlapping.length === 0) {
+      selected.push(group);
+      continue;
+    }
+    // Keep the winning range unchanged, but retain every overlapping policy so
+    // conflict review can explain the rules that were superseded.
+    for (const existing of overlapping) existing.candidates.push(...group.candidates);
   }
   return selected.sort((left, right) => left.start - right.start);
 }

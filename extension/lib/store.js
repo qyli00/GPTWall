@@ -154,12 +154,17 @@ export function loadRecordsFromStorage() {
 
 /** Normalize arbitrary JSON input into the shape every component expects. */
 export function normalizeDataset(data) {
-  if (!Array.isArray(data)) {
-    throw new TypeError('Dataset must be a JSON array of prompt objects.');
+  const rows = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object' && Array.isArray(data.prompts)
+      ? data.prompts
+      : null;
+  if (!rows) {
+    throw new TypeError('Dataset must be a JSON array or an object with a prompts array.');
   }
 
   const usedIds = new Set();
-  return data.map((item, index) => {
+  return rows.map((item, index) => {
     const source = item && typeof item === 'object' && !Array.isArray(item) ? item : { prompt: item };
     const baseId = String(source.id || `prompt-${index + 1}`);
     let id = baseId;

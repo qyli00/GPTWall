@@ -13,22 +13,22 @@ The previous extension was usable as a prototype but was not robust enough for r
 |---|---|---|
 | Policy refinement | Supplying a current policy made `snowball()` return no suggestions. | Refinement preserves candidates and ranks the closest scope first. |
 | Policy semantics | Fine-grained graph types did not match broad content-script NER types; context and negative examples were ignored at send time. | Shared normalization concepts, type aliases, semantic context checks, and explicit value exceptions are enforced. |
-| Exact examples | A selected value was protected only if NER happened to rediscover it. | Explicit policy values are added independently of extraction. |
+| Exact examples | A selected value was protected only if NER happened to rediscover it. | Explicit policy values are added independently of extraction and highlighted from the prompt source even when absent from its graph. |
 | Authoring safety | Editing removed the existing policy before the replacement was saved. | Editing is non-destructive and updates the record in place. |
 | Preview | Coverage showed matches but not the actual transformed output. | Before/after text and concrete replacements are rendered deterministically. |
 | Navigation | The fixed studio and floating chat toolbar could not be minimized. | Both surfaces have persisted collapse/minimize controls; the toolbar also has bounded dragging. |
-| Imports | Invalid rows could crash later code; duplicate IDs/titles were ambiguous; extraction was sequential with no cancellation. | Input is normalized, IDs are stable and unique, selection uses IDs, and bounded extraction exposes progress/cancellation. |
-| SPA interception | Recreated send buttons were not always re-hooked and existing mappings could bypass another necessary review. | Input, button, and form references are reconnected; already-seen values are still reviewed. |
+| Imports | Invalid rows could crash later code; duplicate IDs/titles were ambiguous; extraction was sequential with no cancellation. | Input is normalized, array and `{ prompts: [...] }` inputs are accepted, IDs are stable and unique, selection uses IDs, and bounded extraction exposes progress/cancellation. |
+| SPA interception | Recreated send buttons were not always re-hooked, and a new chat's generated canonical URL could erase recovery mappings before its first response. | Input, button, and form references are reconnected; an armed new-to-canonical route transition preserves mappings while real conversation switches reset them. |
 | Replacement recovery | Two originals could receive the same replacement and overwrite the reverse map. | Replacements are collision-safe and longest-first. |
 | Numeric transformations | Formatted values such as `$10,000` were parsed as `10`. | Currency, grouping, decimal precision, signs, and suffix text are preserved. |
 | Template UI | Preset buttons used a selector that did not exist; malformed multi-field templates could be sent raw. | Selectors agree, fields are validated, and invalid expansion blocks sending with an error. |
-| Markup safety | Imported/custom labels and some entity annotation paths could become HTML. | UI values are escaped and NER annotation is constructed from non-overlapping source offsets. |
+| Markup safety | Imported/custom labels, saved policy contexts, and some entity annotation paths could become HTML. | Dashboard values are escaped and NER annotation is constructed from non-overlapping source offsets. |
 | API credentials | API keys were stored persistently in `chrome.storage.local`. | Keys are held in `chrome.storage.session` and are cleared on browser restart. |
 | External model networking | Content-script fetches inherited chat-site CORS behavior, while CSP allowed only a few fixed hosts. | All requests use a permission-checked service-worker broker; CSP accepts HTTP(S) only after Chrome host permission is granted. |
 | Exact-value preview | Selected values absent from an extracted graph appeared to have zero coverage even though live protection matched them. | Coverage and preview now resolve explicit values against raw prompt text. |
 | Dataset replacement | A new dataset retained examples, candidates, and edit state from the prior dataset. | Dataset-scoped authoring state resets while saved policies and workspace preferences remain. |
 | Concurrent imports | Overlapping imports shared one mutable global job and could throw or overwrite newer data. | A job-local importer cancels/supersedes older work and only lets the current job commit results. |
-| Composer review | Every transformation required a second send, but sensitive spans and policy precedence were invisible and one replacement applied to all occurrences. | Debounced live linting highlights matches; risk gates pause only material decisions; each occurrence is editable; Allow once/always and a conflict inspector are available in the composer. |
+| Composer review | Every transformation required a second send, but sensitive spans and policy precedence were invisible and one replacement applied to all occurrences. | Debounced live linting highlights matches; risk gates pause only material decisions; each occurrence is editable; Allow once/always and a conflict inspector retain both identical and nested competing policies. |
 
 ## WebLLM assessment
 

@@ -215,7 +215,7 @@ function renderPolicies(state) {
   `;
 }
 
-function renderRecord(record, prompts) {
+export function renderRecord(record, prompts) {
   const coverage = getPolicyCoverage(prompts, record);
   return `
     <article class="policy-card ${record.done ? '' : 'policy-disabled'}" data-id="${record.id}">
@@ -223,7 +223,7 @@ function renderRecord(record, prompts) {
         <input type="checkbox" class="policy-toggle" data-id="${record.id}" ${record.done ? 'checked' : ''} aria-label="Enable policy">
         <div class="policy-summary">
           <strong>${esc(describePolicy(record))}</strong>
-          <small>${coverage.targetCount} fields across ${coverage.promptCount} prompts${record.context?.length ? ` · ${record.context.join(', ')}` : ' · all contexts'}</small>
+          <small>${coverage.targetCount} fields across ${coverage.promptCount} prompts${record.context?.length ? ` · ${esc(record.context.join(', '))}` : ' · all contexts'}</small>
           ${record.note ? `<div class="policy-note">${esc(record.note)}</div>` : ''}
         </div>
         <div class="policy-actions">
@@ -409,8 +409,9 @@ function collectContextOptions(prompts) {
     .map(([type]) => type);
 }
 function esc(value) {
-  const div = document.createElement('div');
-  div.textContent = String(value || '');
-  return div.innerHTML;
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 function escapeAttr(value) { return esc(value).replace(/"/g, '&quot;'); }

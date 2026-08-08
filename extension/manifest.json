@@ -41,7 +41,7 @@
         "https://claude.ai/*",
         "https://gemini.google.com/*"
       ],
-      "js": ["content/templates.js", "content/content.js"],
+      "js": ["content/conversation-scope.js", "content/templates.js", "content/content.js"],
       "run_at": "document_idle"
     }
   ],

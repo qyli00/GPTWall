@@ -18,7 +18,7 @@ test('rewrite keeps a concise single-field shortcut', () => {
 
 test('rewrite accepts optional requirement and text parameters in either order', () => {
   const first = templates.expandTemplate(
-    '%rewrite [Requirement] natural and concise\n[Text] A long draft',
+    '%rewrite [Requirement] natural and concise [Text] A long draft',
     [],
   );
   const second = templates.expandTemplate(
@@ -27,10 +27,26 @@ test('rewrite accepts optional requirement and text parameters in either order',
   );
 
   assert.equal(first.valid, true);
+  assert.match(first.expanded, /requirement: natural and concise\./i);
   assert.match(first.expanded, /natural and concise/);
   assert.match(first.expanded, /A long draft/);
   assert.equal(second.valid, true);
   assert.match(second.expanded, /warm and direct/);
+});
+
+test('field values preserve brackets and escaped reserved field markers', () => {
+  const result = templates.expandTemplate(
+    '%rewrite [Requirement] keep [[Text]] literally and preserve [a, b]\n[Text] Use [] and [name] in the result.',
+    [],
+  );
+
+  assert.equal(result.valid, true);
+  assert.match(result.expanded, /keep \[Text\] literally and preserve \[a, b\]/);
+  assert.match(result.expanded, /Use \[\] and \[name\] in the result\./);
+  assert.match(
+    templates.expandTemplate('%polish Keep [[ordinary brackets]] and literal [[input]].', []).expanded,
+    /Keep \[\[ordinary brackets\]\] and literal \[input\]\./,
+  );
 });
 
 test('multi-field templates reject missing required fields with a useful error', () => {

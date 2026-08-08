@@ -182,7 +182,7 @@ function parseFields(body, template) {
   if (fields.length === 1) {
     const marker = new RegExp(`^\\[${escapeRegex(fields[0])}\\]\\s*`, 'i');
     values[fields[0]] = body.replace(marker, '');
-    return { values, duplicateFields: [] };
+    return { values: trimValues(values, aliases), duplicateFields: [] };
   }
 
   const markerRegex = /\[([^\]\r\n]+)\]/g;
@@ -197,7 +197,7 @@ function parseFields(body, template) {
   if (recognized.length === 0) {
     const fallback = template.fallbackField || fields[0];
     values[fallback] = body;
-    return { values: trimValues(values), duplicateFields: [] };
+    return { values: trimValues(values, aliases), duplicateFields: [] };
   }
 
   const duplicateFields = [];
@@ -210,13 +210,15 @@ function parseFields(body, template) {
 
   recognized.forEach((marker, index) => {
     if (seen.has(marker.field) && !duplicateFields.includes(marker.field)) duplicateFields.push(marker.field);
-    seen.add(marker.field);
     const nextStart = recognized[index + 1]?.start ?? body.length;
     const content = body.slice(marker.end, nextStart).trim();
-    values[marker.field] = `${values[marker.field] || ''} ${content}`.trim();
+    values[marker.field] = seen.has(marker.field)
+      ? `${values[marker.field] || ''} ${content}`.trim()
+      : content;
+    seen.add(marker.field);
   });
 
-  return { values: trimValues(values), duplicateFields };
+  return { values: trimValues(values, aliases), duplicateFields };
 }
 
 /**
@@ -250,8 +252,14 @@ function getUsageHint(template) {
   return `%${template.name} ${template.fields.map(f => `[${f}] ...`).join(' ')}`;
 }
 
-function trimValues(values) {
-  for (const key of Object.keys(values)) values[key] = String(values[key] || '').trim();
+function trimValues(values, aliases) {
+  for (const key of Object.keys(values)) {
+    values[key] = String(values[key] || '')
+      .replace(/\[\[([^\]\r\n]+)\]\]/g, (literal, name) =>
+        aliases?.has(name.trim().toLowerCase()) ? `[${name}]` : literal
+      )
+      .trim();
+  }
   return values;
 }
 

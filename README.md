@@ -92,11 +92,17 @@ The optional requirement defaults to `natural, concise, and clear`. Field names 
 
 Missing required fields and duplicate field markers stop the send action and show a useful error rather than leaking the raw template syntax.
 
+Square brackets inside values are preserved. If a value must contain text identical to a field marker, wrap it in doubled brackets: `[[Text]]` becomes the literal `[Text]` instead of starting a new field.
+
 Other built-ins include `%polish`, `%reply`, `%reply2`, `%tldr`, `%fix`, `%explain`, `%translate`, `%compare`, `%formal`, `%casual`, and `%draft`. Custom commands can be created in the popup with comma-separated field names and matching `{Field}` placeholders.
 
 ## Dataset format
 
-The import accepts either an array of prompts or an object containing a prompt array. Each row is normalized and receives a stable unique ID.
+The import accepts either an array of prompts or an object with a `prompts` array. Each row is normalized and receives a stable unique ID.
+
+```json
+{ "prompts": [{ "id": "example", "prompt": "Text to annotate" }] }
+```
 
 ```json
 {
