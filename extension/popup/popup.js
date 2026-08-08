@@ -1,5 +1,11 @@
 import * as WebLLM from '../lib/webllm.js';
 import { testConnection as testLLMConnection } from '../lib/llm-client.js';
+import {
+  getPolicyStats,
+  renderPolicyCatalog,
+  updatePolicyActivation,
+} from './policy-view.js';
+import { countTemplateEntries, renderTemplateCatalog } from './template-view.js';
 
 document.addEventListener('DOMContentLoaded', () => {
   const elements = {
@@ -24,16 +30,25 @@ document.addEventListener('DOMContentLoaded', () => {
     btnUnload: document.getElementById('btn-webllm-unload'),
     autoprotect: document.getElementById('chk-autoprotect'),
     templateList: document.getElementById('template-list'),
+    templateCount: document.getElementById('template-count'),
+    templateStatus: document.getElementById('template-status'),
+    policyList: document.getElementById('policy-list'),
+    policyStatus: document.getElementById('policy-status'),
+    activePolicyCount: document.getElementById('active-policy-count'),
+    totalPolicyCount: document.getElementById('total-policy-count'),
+    policyTabCount: document.getElementById('policy-tab-count'),
   };
   let customTemplates = [];
-  const builtinCommands = new Set([
-    'polish', 'rewrite', 'reply', 'reply2', 'tldr', 'fix', 'explain',
-    'translate', 'compare', 'formal', 'casual', 'draft',
-  ]);
+  let records = [];
+  let policyFilter = 'all';
+  const builtinTemplates = Array.isArray(window.__gptwall_templates?.BUILTIN_TEMPLATES)
+    ? window.__gptwall_templates.BUILTIN_TEMPLATES
+    : [];
+  const builtinCommands = new Set(builtinTemplates.map(template => template.name));
 
   chrome.storage.local.get([
     'backend', 'serverUrl', 'model', 'apiKey', 'gptwall_enabled',
-    'webllmModel', 'webllmConsent', 'webllmPreparedAt', 'customTemplates',
+    'webllmModel', 'webllmConsent', 'webllmPreparedAt', 'customTemplates', 'records',
   ], result => {
     const backend = result.backend || 'ner';
     elements.radios.forEach(radio => { radio.checked = radio.value === backend; });
@@ -46,10 +61,43 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.webllmModel.value = result.webllmModel || WebLLM.DEFAULT_WEBLLM_MODEL;
     elements.autoprotect.checked = result.gptwall_enabled !== false;
     customTemplates = Array.isArray(result.customTemplates) ? result.customTemplates : [];
+    records = Array.isArray(result.records) ? result.records : [];
     toggleSettings(backend);
     updateIndicator(backend, result);
     renderTemplates();
+    renderPolicies();
     renderWebLLMStatus(result.webllmConsent, result.webllmPreparedAt);
+  });
+
+  const popupTabs = [...document.querySelectorAll('[data-popup-tab]')];
+  popupTabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => setPopupTab(tab.dataset.popupTab));
+    tab.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      const direction = event.key === 'ArrowRight' ? 1 : -1;
+      const next = popupTabs[(index + direction + popupTabs.length) % popupTabs.length];
+      setPopupTab(next.dataset.popupTab);
+      next.focus();
+    });
+  });
+  setPopupTab('settings');
+  document.querySelectorAll('[data-policy-filter]').forEach(button => {
+    button.addEventListener('click', () => {
+      policyFilter = button.dataset.policyFilter;
+      renderPolicies();
+    });
+  });
+
+  chrome.storage.onChanged.addListener(changes => {
+    if (changes.customTemplates) {
+      customTemplates = Array.isArray(changes.customTemplates.newValue) ? changes.customTemplates.newValue : [];
+      renderTemplates();
+    }
+    if (changes.records) {
+      records = Array.isArray(changes.records.newValue) ? changes.records.newValue : [];
+      renderPolicies();
+    }
   });
 
   elements.radios.forEach(radio => radio.addEventListener('change', () => {
@@ -158,6 +206,18 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.webllmSettings.style.display = backend === 'webllm' ? 'block' : 'none';
   }
 
+  function setPopupTab(name) {
+    for (const tab of popupTabs) {
+      const active = tab.dataset.popupTab === name;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    document.querySelectorAll('[data-popup-panel]').forEach(panel => {
+      panel.hidden = panel.dataset.popupPanel !== name;
+    });
+  }
+
   function renderWebLLMStatus(consent, preparedAt) {
     if (!WebLLM.isWebGPUSupported()) {
       setStatus(elements.statusText, 'WebGPU unavailable. Use built-in detection or a local server.', 'error');
@@ -186,22 +246,52 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderTemplates() {
-    if (customTemplates.length === 0) {
-      elements.templateList.innerHTML = '<div class="template-empty">Built-ins include <b>%rewrite &lt;text&gt;</b> or <b>%rewrite [Requirement] … [Text] …</b>, plus %reply2, %translate, and more.</div>';
-      return;
-    }
-    elements.templateList.innerHTML = customTemplates.map((template, index) => `
-      <div class="template-item">
-        <span class="template-cmd">%${esc(template.name)}</span>
-        <span class="template-label">${esc(template.label)}</span>
-        <button class="template-del" data-index="${index}" aria-label="Delete ${escapeAttr(template.name)}">&times;</button>
-      </div>
-    `).join('');
-    elements.templateList.querySelectorAll('.template-del').forEach(button => {
+    elements.templateList.innerHTML = renderTemplateCatalog(builtinTemplates, customTemplates);
+    elements.templateCount.textContent = String(countTemplateEntries(builtinTemplates, customTemplates));
+    elements.templateList.querySelectorAll('.template-entry').forEach(entry => {
+      entry.addEventListener('toggle', () => {
+        if (!entry.open) return;
+        elements.templateList.querySelectorAll('.template-entry[open]').forEach(other => {
+          if (other !== entry) other.open = false;
+        });
+      });
+    });
+    elements.templateList.querySelectorAll('[data-template-delete]').forEach(button => {
       button.addEventListener('click', async () => {
-        customTemplates.splice(Number(button.dataset.index), 1);
+        customTemplates.splice(Number(button.dataset.templateDelete), 1);
         await chrome.storage.local.set({ customTemplates });
         renderTemplates();
+      });
+    });
+  }
+
+  function renderPolicies() {
+    const stats = getPolicyStats(records);
+    elements.activePolicyCount.textContent = String(stats.active);
+    elements.totalPolicyCount.textContent = `${stats.total} total`;
+    elements.policyTabCount.textContent = String(stats.total);
+    document.querySelectorAll('[data-policy-filter]').forEach(button => {
+      const active = button.dataset.policyFilter === policyFilter;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    elements.policyList.innerHTML = renderPolicyCatalog(records, policyFilter);
+    elements.policyList.querySelectorAll('.popup-policy').forEach(entry => {
+      entry.addEventListener('toggle', () => {
+        if (!entry.open) return;
+        elements.policyList.querySelectorAll('.popup-policy[open]').forEach(other => {
+          if (other !== entry) other.open = false;
+        });
+      });
+    });
+    elements.policyList.querySelectorAll('[data-policy-toggle]').forEach(input => {
+      input.addEventListener('change', async () => {
+        const index = Number(input.dataset.policyToggle);
+        if (!records[index] || typeof records[index] !== 'object') return;
+        records = updatePolicyActivation(records, index, input.checked);
+        await chrome.storage.local.set({ records });
+        renderPolicies();
+        setStatus(elements.policyStatus, input.checked ? 'Policy activated' : 'Policy paused', 'success');
       });
     });
   }
@@ -216,19 +306,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const fields = (fieldsInput.value.trim() || 'input').split(',').map(field => field.trim()).filter(Boolean);
     const template = templateInput.value.trim();
 
-    if (!/^[a-z][a-z0-9-]*$/.test(name)) return setStatus(elements.saveStatus, 'Template command must start with a letter.', 'error');
-    if (!template || new Set(fields.map(field => field.toLowerCase())).size !== fields.length) return setStatus(elements.saveStatus, 'Add a template and unique field names.', 'error');
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) return setStatus(elements.templateStatus, 'Template command must start with a letter.', 'error');
+    if (!template || new Set(fields.map(field => field.toLowerCase())).size !== fields.length) return setStatus(elements.templateStatus, 'Add a template and unique field names.', 'error');
     const missingPlaceholder = fields.find(field => !template.includes(`{${field}}`));
-    if (missingPlaceholder) return setStatus(elements.saveStatus, `Template is missing {${missingPlaceholder}}.`, 'error');
+    if (missingPlaceholder) return setStatus(elements.templateStatus, `Template is missing {${missingPlaceholder}}.`, 'error');
     if (builtinCommands.has(name) || customTemplates.some(item => item.name === name)) {
-      return setStatus(elements.saveStatus, `%${name} already exists.`, 'error');
+      return setStatus(elements.templateStatus, `%${name} already exists.`, 'error');
     }
 
     customTemplates.push({ name, label, fields, template });
     await chrome.storage.local.set({ customTemplates });
     renderTemplates();
     nameInput.value = labelInput.value = fieldsInput.value = templateInput.value = '';
-    setStatus(elements.saveStatus, `Added %${name}`, 'success');
+    setStatus(elements.templateStatus, `Added %${name}`, 'success');
   });
 
   async function requestHostPermission(url) {
@@ -242,11 +332,4 @@ document.addEventListener('DOMContentLoaded', () => {
     element.textContent = message;
     element.className = `status-msg${kind ? ` ${kind}` : ''}`;
   }
-
-  function esc(value) {
-    const div = document.createElement('div');
-    div.textContent = String(value || '');
-    return div.innerHTML;
-  }
-  function escapeAttr(value) { return esc(value).replace(/"/g, '&quot;'); }
 });

@@ -11,6 +11,8 @@ for (const path of [
   'app/app.html',
   'content/conversation-scope.js',
   'lib/protection-plan.js',
+  'popup/policy-view.js',
+  'popup/template-view.js',
   'vendor/webllm-client.js',
   'vendor/webllm-worker.js',
 ]) {

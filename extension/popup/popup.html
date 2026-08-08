@@ -21,6 +21,13 @@
       </div>
     </div>
 
+    <nav class="popup-tabs" role="tablist" aria-label="GPTWall popup sections">
+      <button class="popup-tab is-active" role="tab" aria-selected="true" aria-controls="panel-settings" data-popup-tab="settings">Settings</button>
+      <button class="popup-tab" role="tab" aria-selected="false" aria-controls="panel-templates" data-popup-tab="templates">Templates</button>
+      <button class="popup-tab" role="tab" aria-selected="false" aria-controls="panel-policies" data-popup-tab="policies">Policies <span id="policy-tab-count">0</span></button>
+    </nav>
+
+    <section class="popup-panel" id="panel-settings" role="tabpanel" data-popup-panel="settings">
     <!-- Backend Selection -->
     <div class="popup-card">
       <div class="card-label">Backend</div>
@@ -66,7 +73,7 @@
         <span class="progress-text" id="webllm-progress-text"></span>
       </div>
       <div class="webllm-actions">
-        <button id="btn-webllm-load" class="btn btn-secondary btn-block">Download & Load Model</button>
+        <button id="btn-webllm-load" class="btn btn-secondary btn-block">Download &amp; Load Model</button>
         <button id="btn-webllm-unload" class="btn btn-secondary btn-block" style="display:none">Unload Model</button>
       </div>
       <p class="hint-text">Runs through a reconnectable extension service worker. Requires Chrome 124+ with WebGPU; model files are cached after first download.</p>
@@ -110,9 +117,22 @@
       </label>
     </div>
 
+      <div class="popup-actions">
+        <button id="btn-save" class="btn btn-primary btn-block">Save Settings</button>
+        <span id="save-status" class="status-msg"></span>
+      </div>
+    </section>
+
+    <section class="popup-panel" id="panel-templates" role="tabpanel" data-popup-panel="templates" hidden>
     <!-- Prompt Templates -->
     <div class="popup-card">
-      <div class="card-label">Prompt Templates <span class="optional">type % in chat</span></div>
+      <div class="template-card-heading">
+        <div>
+          <div class="card-label">Prompt Templates</div>
+          <p>Type <code>%</code> in chat to use one. Select a template to inspect its complete prompt.</p>
+        </div>
+        <span id="template-count" class="template-count"></span>
+      </div>
       <div id="template-list" class="template-list"></div>
       <details class="template-add">
         <summary class="btn btn-secondary btn-block btn-sm">+ Add Custom Template</summary>
@@ -122,15 +142,33 @@
           <input type="text" id="tpl-fields" placeholder="Fields: input (or Requirement, Text)">
           <textarea id="tpl-template" rows="3" placeholder="Template text. Use {input} or {Email} {Draft} for placeholders"></textarea>
           <button id="btn-add-template" class="btn btn-primary btn-block btn-sm">Add Template</button>
+          <span id="template-status" class="status-msg"></span>
         </div>
       </details>
     </div>
+    </section>
 
-    <!-- Actions -->
-    <div class="popup-actions">
-      <button id="btn-save" class="btn btn-primary btn-block">Save Settings</button>
-      <span id="save-status" class="status-msg"></span>
-    </div>
+    <section class="popup-panel" id="panel-policies" role="tabpanel" data-popup-panel="policies" hidden>
+      <div class="popup-card policy-catalog-card">
+        <div class="policy-card-heading">
+          <div>
+            <div class="card-label">Privacy Policies</div>
+            <p>Review every authored policy and control which rules protect outgoing prompts.</p>
+          </div>
+          <div class="policy-totals" aria-label="Policy totals">
+            <strong id="active-policy-count">0</strong>
+            <span>active</span>
+            <small id="total-policy-count">0 total</small>
+          </div>
+        </div>
+        <div class="policy-filters" role="group" aria-label="Filter policies">
+          <button class="policy-filter is-active" data-policy-filter="all" aria-pressed="true">All</button>
+          <button class="policy-filter" data-policy-filter="active" aria-pressed="false">Active</button>
+        </div>
+        <div id="policy-list" class="policy-list"></div>
+        <span id="policy-status" class="status-msg"></span>
+      </div>
+    </section>
 
     <button id="btn-open-app" class="btn btn-open">
       Open GPTWall Dashboard
@@ -141,6 +179,7 @@
       <span id="status-indicator"></span>
     </div>
   </div>
+  <script src="../content/templates.js"></script>
   <script type="module" src="popup.js"></script>
 </body>
 </html>
