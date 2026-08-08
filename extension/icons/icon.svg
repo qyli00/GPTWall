@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#1e40af"/>
+    </linearGradient>
+  </defs>
+  <!-- Shield -->
+  <path d="M64 6 L116 30 V62 C116 94 92 116 64 124 C36 116 12 94 12 62 V30 Z" fill="url(#shieldGrad)"/>
+  <!-- Inner shield highlight -->
+  <path d="M64 16 L106 36 V62 C106 88 86 106 64 114 C42 106 22 88 22 62 V36 Z" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="2"/>
+  <!-- Lock body -->
+  <rect x="46" y="60" width="36" height="30" rx="6" fill="rgba(255,255,255,0.92)"/>
+  <!-- Lock shackle -->
+  <path d="M50 60 V48 C50 36 58 30 64 30 C70 30 78 36 78 48 V60" fill="none" stroke="rgba(255,255,255,0.92)" stroke-width="6" stroke-linecap="round"/>
+  <!-- Keyhole -->
+  <circle cx="64" cy="72" r="5" fill="#1e40af"/>
+  <rect x="62" y="72" width="4" height="8" rx="1" fill="#1e40af"/>
+</svg>

@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup">
+    <!-- Header -->
+    <div class="popup-header">
+      <div class="popup-brand">
+        <svg class="popup-icon" viewBox="0 0 128 128" width="28" height="28">
+          <defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs>
+          <path d="M64 8 L112 28 L112 60 C112 90 90 112 64 120 C38 112 16 90 16 60 L16 28 Z" fill="url(#g)"/>
+          <circle cx="64" cy="60" r="9" fill="rgba(255,255,255,0.9)"/><rect x="60" y="60" width="8" height="13" rx="2" fill="rgba(255,255,255,0.9)"/>
+        </svg>
+        <div>
+          <h1 class="popup-title">GPTWall</h1>
+          <p class="popup-subtitle">Privacy Firewall for LLM Prompts</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Backend Selection -->
+    <div class="popup-card">
+      <div class="card-label">Backend</div>
+      <div class="radio-group">
+        <label class="radio-label">
+          <input type="radio" name="backend" value="ner" checked>
+          <div class="radio-content">
+            <span class="radio-title">Built-in NER</span>
+            <span class="radio-desc">Zero config, instant entity detection</span>
+          </div>
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="backend" value="webllm">
+          <div class="radio-content">
+            <span class="radio-title">In-Browser LLM (WebLLM)</span>
+            <span class="radio-desc">Qwen2.5-3B via WebGPU — fully local, ~2GB download</span>
+          </div>
+        </label>
+        <label class="radio-label">
+          <input type="radio" name="backend" value="llm">
+          <div class="radio-content">
+            <span class="radio-title">Local LLM Server</span>
+            <span class="radio-desc">Ollama, LM Studio, vLLM, OpenAI, etc.</span>
+          </div>
+        </label>
+      </div>
+    </div>
+
+    <!-- WebLLM Settings -->
+    <div id="webllm-settings" class="popup-card" style="display:none">
+      <div class="webllm-status" id="webllm-status">
+        <span id="webllm-status-text">Model not loaded</span>
+      </div>
+      <div class="webllm-progress" id="webllm-progress" style="display:none">
+        <div class="progress-bar"><div class="progress-fill" id="webllm-progress-fill"></div></div>
+        <span class="progress-text" id="webllm-progress-text"></span>
+      </div>
+      <div class="webllm-actions">
+        <button id="btn-webllm-load" class="btn btn-secondary btn-block">Download & Load Model</button>
+        <button id="btn-webllm-unload" class="btn btn-secondary btn-block" style="display:none">Unload Model</button>
+      </div>
+      <p class="hint-text">Requires Chrome 113+ with WebGPU and a GPU with 4GB+ VRAM. Cached after first download.</p>
+    </div>
+
+    <!-- LLM Server Settings -->
+    <div id="llm-settings" class="popup-card" style="display:none">
+      <div class="field">
+        <label for="server-url">Server URL</label>
+        <input type="text" id="server-url" placeholder="http://localhost:11434">
+        <div class="preset-row">
+          <button class="chip" data-url="http://localhost:11434">Ollama</button>
+          <button class="chip" data-url="http://localhost:1234">LM Studio</button>
+          <button class="chip" data-url="https://api.openai.com">OpenAI</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="model-name">Model</label>
+        <input type="text" id="model-name" placeholder="e.g. qwen2.5:3b, phi3, gpt-3.5-turbo">
+      </div>
+      <div class="field">
+        <label for="api-key">API Key <span class="optional">optional for local</span></label>
+        <input type="password" id="api-key" placeholder="sk-... or leave empty" autocomplete="off">
+      </div>
+      <button id="btn-test" class="btn btn-secondary btn-block">Test Connection</button>
+      <span id="test-status" class="status-msg"></span>
+    </div>
+
+    <!-- Auto-Protect Toggle -->
+    <div class="popup-card">
+      <label class="toggle-row">
+        <div class="toggle-content">
+          <span class="toggle-title">Auto-protect on send</span>
+          <span class="toggle-desc">Intercept and obfuscate entities on ChatGPT, Claude, Gemini</span>
+        </div>
+        <div class="toggle-switch">
+          <input type="checkbox" id="chk-autoprotect" checked>
+          <span class="toggle-slider"></span>
+        </div>
+      </label>
+    </div>
+
+    <!-- Prompt Templates -->
+    <div class="popup-card">
+      <div class="card-label">Prompt Templates <span class="optional">type % in chat</span></div>
+      <div id="template-list" class="template-list"></div>
+      <details class="template-add">
+        <summary class="btn btn-secondary btn-block btn-sm">+ Add Custom Template</summary>
+        <div class="template-form">
+          <input type="text" id="tpl-name" placeholder="Command name (e.g. review)">
+          <input type="text" id="tpl-label" placeholder="Label (e.g. Code Review)">
+          <input type="text" id="tpl-fields" placeholder="Fields: input (or Email, Draft, ...)">
+          <textarea id="tpl-template" rows="3" placeholder="Template text. Use {input} or {Email} {Draft} for placeholders"></textarea>
+          <button id="btn-add-template" class="btn btn-primary btn-block btn-sm">Add Template</button>
+        </div>
+      </details>
+    </div>
+
+    <!-- Actions -->
+    <div class="popup-actions">
+      <button id="btn-save" class="btn btn-primary btn-block">Save Settings</button>
+      <span id="save-status" class="status-msg"></span>
+    </div>
+
+    <button id="btn-open-app" class="btn btn-open">
+      Open GPTWall Dashboard
+      <span class="btn-arrow">&#8594;</span>
+    </button>
+
+    <div class="popup-footer">
+      <span id="status-indicator"></span>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
