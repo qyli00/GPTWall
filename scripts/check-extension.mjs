@@ -9,6 +9,7 @@ for (const path of [
   manifest.action.default_popup,
   manifest.background.service_worker,
   'app/app.html',
+  'lib/protection-plan.js',
   'vendor/webllm-client.js',
   'vendor/webllm-worker.js',
 ]) {

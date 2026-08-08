@@ -11,6 +11,8 @@ GPTWall is a Manifest V3 Chrome extension that helps people identify and transfo
 - Adds context rules based on co-occurring semantic information types.
 - Shows stable before/after previews and coverage counts before activation.
 - Applies replace, noise, mask, generalize, or anonymize transformations on ChatGPT, Claude, and Gemini.
+- Highlights policy matches while a prompt is being written and explains why each rule applies.
+- Interrupts sending only for new, uncertain, conflicting, or lossy privacy decisions.
 - Expands reusable `%commands`, including a robust `%rewrite` shortcut.
 
 The built-in detector and WebLLM operate locally. Selecting an external API server sends extraction requests to that configured server.
@@ -54,6 +56,21 @@ For an external server, GPTWall requests the narrow host permission when the use
 7. **Activate** — save the policy; editing updates it in place without deleting the prior version first.
 
 The policy studio can be collapsed to a narrow rail. The floating chat-site toolbar can also be minimized, moved, and restored.
+
+## Composer privacy review
+
+On a supported chat site, GPTWall runs a fast local lint pass as the user types. Sensitive spans are highlighted without rewriting the host site's composer DOM. The warning badge opens an explanation for every match, including its detection confidence, the policy and rationale that matched, and any competing policies.
+
+The first active policy in the saved-policy list wins when policies target the same span. The conflict inspector names the winner and the rules it supersedes. Sending pauses only when a decision involves:
+
+- information not yet reviewed in the current conversation;
+- a low-confidence detection;
+- a policy conflict; or
+- a lossy transformation such as masking, noise, or generalization.
+
+The final review shows the exact outgoing message. Each occurrence has its own editable replacement, so changing one instance does not rewrite the policy. **Allow once** leaves only that occurrence unchanged for the current draft. **Always allow this value** creates an exact persistent exception; those exceptions can be removed from the toolbar's replacements panel.
+
+For established reversible decisions, GPTWall applies the existing mapping and sends without another interruption. Choosing **Edit protected draft** writes the preview back into the composer for final manual changes; choosing **Send protected** sends it immediately.
 
 ## Prompt templates
 
@@ -141,7 +158,7 @@ npm run check
 
 Run `npm run build:webllm` after changing the WebLLM dependency or either entry file in `scripts/`. Reload the unpacked extension after changing extension code.
 
-Automated checks cover policy synthesis/refinement, malformed policy data, stable import IDs, non-destructive editing, numeric formatting, NER output safety, and template parsing. A real-Chrome smoke test is still required to validate WebGPU compatibility and model download/inference on each target GPU/browser combination.
+Automated checks cover policy synthesis/refinement, malformed policy data, stable import IDs, non-destructive editing, numeric formatting, NER output safety, template parsing, per-occurrence protection plans, risk gates, exact exceptions, and conflict precedence. A real-Chrome smoke test is still required to validate composer integration, WebGPU compatibility, and model download/inference on each target GPU/browser combination.
 
 ## Technical review
 

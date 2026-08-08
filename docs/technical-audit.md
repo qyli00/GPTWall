@@ -28,6 +28,7 @@ The previous extension was usable as a prototype but was not robust enough for r
 | Exact-value preview | Selected values absent from an extracted graph appeared to have zero coverage even though live protection matched them. | Coverage and preview now resolve explicit values against raw prompt text. |
 | Dataset replacement | A new dataset retained examples, candidates, and edit state from the prior dataset. | Dataset-scoped authoring state resets while saved policies and workspace preferences remain. |
 | Concurrent imports | Overlapping imports shared one mutable global job and could throw or overwrite newer data. | A job-local importer cancels/supersedes older work and only lets the current job commit results. |
+| Composer review | Every transformation required a second send, but sensitive spans and policy precedence were invisible and one replacement applied to all occurrences. | Debounced live linting highlights matches; risk gates pause only material decisions; each occurrence is editable; Allow once/always and a conflict inspector are available in the composer. |
 
 ## WebLLM assessment
 
@@ -68,7 +69,7 @@ These are the highest-value follow-ups rather than blockers for this revision:
 
 1. **Guided personal-data inventory** — start with “What is this?”, “Who is it about?”, “Where may it go?”, and “What should happen?” before asking for graph/type terminology.
 2. **Active-learning review queue** — rank uncertain or policy-disagreement examples so a user annotates the few cases that most change precision and recall.
-3. **Conflict and precedence inspector** — show when two active policies target the same span, which wins, and a simulated result before activation.
+3. **Policy priority controls** — complement the composer conflict inspector with drag-to-reorder, an explicit priority number, and activation-time conflict simulation in the studio.
 4. **Policy history and provenance** — retain versions, author decisions, dataset/model versions, and before/after coverage deltas.
 5. **Data-subject facets** — distinguish “my email” from a coworker's or a public contact's email using ownership, audience, purpose, and source facets.
 6. **Accessibility and user study** — keyboard-test selection/actions, run screen-reader checks, then compare completion time and error rate against the paper's workflow.
@@ -79,6 +80,8 @@ These are the highest-value follow-ups rather than blockers for this revision:
 - LLM-generated semantic labels can vary across models even when entity values are source-grounded.
 - Supported chat sites can change their DOM, requiring selector maintenance and a site-by-site Chrome smoke test.
 - Reverse substitution in model responses is best-effort; an AI model may alter or split a synthetic token.
+- Span-level highlighting depends on the CSS Custom Highlight API. The textarea fallback marks the composer rather than individual character ranges.
+- Always-allow exceptions are exact values stored in extension-local storage; users should remove exceptions that are no longer appropriate.
 - The included privacy primitives do not constitute an end-to-end differential-privacy guarantee without an adjacency definition, privacy-budget accounting, and composition analysis.
 - External-server mode sends the extraction text to the configured endpoint; only built-in NER and WebLLM are fully on-device.
 
