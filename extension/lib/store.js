@@ -23,10 +23,16 @@ function createInitialState() {
     // Policy building
     suggestions: [],
     currentTransform: null,
-    method: '',
+    method: 'anonymize',
     paramValue: '',
-    mode: 'whitelist',
     context: [],
+    policyNote: '',
+    editingRecordId: null,
+
+    // Workspace UI
+    sidebarCollapsed: false,
+    datasetName: '',
+    importStatus: null,
 
     // Saved policies
     records: [],
@@ -77,13 +83,31 @@ export function reset() {
 }
 
 /** Load dataset into state. */
-export function loadDataset(data) {
-  setState({ prompts: data, view: 'list', currentPrompt: null });
+export function loadDataset(data, options = {}) {
+  const prompts = normalizeDataset(data);
+  setState({
+    prompts,
+    datasetName: options.name || state.datasetName || 'Imported dataset',
+    view: 'list',
+    currentPrompt: null,
+    importStatus: null,
+  });
+  return prompts;
 }
 
 /** Add a policy record. */
 export function addRecord(record) {
-  setState({ records: [record, ...state.records] });
+  setState({ records: [normalizeRecord(record), ...state.records] });
+  syncRecordsToStorage();
+}
+
+/** Update an existing policy without removing it during edit mode. */
+export function updateRecord(id, updates) {
+  setState({
+    records: state.records.map(record =>
+      record.id === id ? normalizeRecord({ ...record, ...updates, id }) : record
+    ),
+  });
   syncRecordsToStorage();
 }
 
@@ -112,9 +136,69 @@ function syncRecordsToStorage() {
 export function loadRecordsFromStorage() {
   if (typeof chrome !== 'undefined' && chrome.storage) {
     chrome.storage.local.get('records', (result) => {
-      if (result.records && result.records.length > 0) {
-        setState({ records: result.records });
+      if (Array.isArray(result.records) && result.records.length > 0) {
+        setState({ records: result.records.map(normalizeRecord) });
       }
     });
   }
+}
+
+/** Normalize arbitrary JSON input into the shape every component expects. */
+export function normalizeDataset(data) {
+  if (!Array.isArray(data)) {
+    throw new TypeError('Dataset must be a JSON array of prompt objects.');
+  }
+
+  const usedIds = new Set();
+  return data.map((item, index) => {
+    const source = item && typeof item === 'object' && !Array.isArray(item) ? item : { prompt: item };
+    const baseId = String(source.id || `prompt-${index + 1}`);
+    let id = baseId;
+    let suffix = 2;
+    while (usedIds.has(id)) {
+      id = `${baseId}-${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(id);
+
+    const graph = normalizeGraph(source.graph);
+    return {
+      ...source,
+      id,
+      title: String(source.title || `Prompt ${index + 1}`),
+      prompt: String(source.prompt ?? source.text ?? ''),
+      user: String(source.user || 'Unknown'),
+      context: String(source.context || ''),
+      timestamp: String(source.timestamp || ''),
+      graph,
+    };
+  });
+}
+
+function normalizeGraph(graph) {
+  const nodes = Array.isArray(graph?.nodes)
+    ? graph.nodes
+      .map(node => typeof node === 'string' ? { id: node, type: 'entity' } : node)
+      .filter(node => node && node.id != null)
+      .map(node => ({ ...node, id: String(node.id), type: String(node.type || 'entity') }))
+    : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  return { nodes, edges };
+}
+
+function normalizeRecord(record) {
+  return {
+    ...record,
+    id: Number(record?.id) || Date.now(),
+    fields: Array.isArray(record?.fields) ? record.fields : [],
+    method: record?.method || 'anonymize',
+    param: record?.param ?? '',
+    context: Array.isArray(record?.context) ? record.context : [],
+    note: String(record?.note || ''),
+    done: record?.done !== false,
+    examples: {
+      pos: Array.isArray(record?.examples?.pos) ? record.examples.pos : [],
+      neg: Array.isArray(record?.examples?.neg) ? record.examples.neg : [],
+    },
+  };
 }

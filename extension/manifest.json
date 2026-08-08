@@ -1,15 +1,23 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "124",
   "name": "GPTWall",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Privacy-preserving firewall for LLM prompts. Define policies to protect sensitive information before it reaches AI models.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://chatgpt.com/*",
     "https://chat.openai.com/*",
     "https://claude.ai/*",
-    "https://gemini.google.com/*"
+    "https://gemini.google.com/*",
+    "https://huggingface.co/*",
+    "https://cdn-lfs.huggingface.co/*",
+    "https://cdn-lfs-us-1.huggingface.co/*",
+    "https://cdn-lfs-us-1.hf.co/*",
+    "https://cas-bridge.xethub.hf.co/*",
+    "https://raw.githubusercontent.com/*"
   ],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "action": {
     "default_popup": "popup/popup.html",
     "default_icon": {
@@ -19,7 +27,11 @@
     }
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' data: blob: https://huggingface.co https://cdn-lfs.huggingface.co https://cdn-lfs-us-1.huggingface.co https://cdn-lfs-us-1.hf.co https://cas-bridge.xethub.hf.co https://raw.githubusercontent.com http://localhost:* http://127.0.0.1:* https://api.openai.com"
   },
   "content_scripts": [
     {
@@ -42,6 +54,15 @@
     {
       "resources": ["sample/*", "app/*"],
       "matches": ["<all_urls>"]
+    },
+    {
+      "resources": ["lib/*.js", "vendor/*.js", "vendor/chunks/*.js"],
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*"
+      ]
     }
   ]
 }

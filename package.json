@@ -1,0 +1,17 @@
+{
+  "name": "gptwall-extension",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:webllm": "node scripts/build-webllm.mjs",
+    "test": "node --test tests/*.test.js",
+    "check": "npm test && node scripts/check-extension.mjs"
+  },
+  "dependencies": {
+    "@mlc-ai/web-llm": "0.2.84"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.8"
+  }
+}

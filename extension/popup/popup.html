@@ -36,7 +36,7 @@
           <input type="radio" name="backend" value="webllm">
           <div class="radio-content">
             <span class="radio-title">In-Browser LLM (WebLLM)</span>
-            <span class="radio-desc">Qwen2.5-3B via WebGPU — fully local, ~2GB download</span>
+            <span class="radio-desc">Llama 3.2 1B/3B via WebGPU — fully local</span>
           </div>
         </label>
         <label class="radio-label">
@@ -51,6 +51,13 @@
 
     <!-- WebLLM Settings -->
     <div id="webllm-settings" class="popup-card" style="display:none">
+      <div class="field">
+        <label for="webllm-model">On-device model</label>
+        <select id="webllm-model">
+          <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B · Fast (recommended)</option>
+          <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B · Higher quality</option>
+        </select>
+      </div>
       <div class="webllm-status" id="webllm-status">
         <span id="webllm-status-text">Model not loaded</span>
       </div>
@@ -62,7 +69,7 @@
         <button id="btn-webllm-load" class="btn btn-secondary btn-block">Download & Load Model</button>
         <button id="btn-webllm-unload" class="btn btn-secondary btn-block" style="display:none">Unload Model</button>
       </div>
-      <p class="hint-text">Requires Chrome 113+ with WebGPU and a GPU with 4GB+ VRAM. Cached after first download.</p>
+      <p class="hint-text">Runs through a reconnectable extension service worker. Requires Chrome 124+ with WebGPU; model files are cached after first download.</p>
     </div>
 
     <!-- LLM Server Settings -->
@@ -71,9 +78,9 @@
         <label for="server-url">Server URL</label>
         <input type="text" id="server-url" placeholder="http://localhost:11434">
         <div class="preset-row">
-          <button class="chip" data-url="http://localhost:11434">Ollama</button>
-          <button class="chip" data-url="http://localhost:1234">LM Studio</button>
-          <button class="chip" data-url="https://api.openai.com">OpenAI</button>
+          <button class="chip btn-preset" data-url="http://localhost:11434">Ollama</button>
+          <button class="chip btn-preset" data-url="http://localhost:1234">LM Studio</button>
+          <button class="chip btn-preset" data-url="https://api.openai.com">OpenAI</button>
         </div>
       </div>
       <div class="field">
@@ -83,6 +90,7 @@
       <div class="field">
         <label for="api-key">API Key <span class="optional">optional for local</span></label>
         <input type="password" id="api-key" placeholder="sk-... or leave empty" autocomplete="off">
+        <p class="hint-text">Kept only for this browser session; it is not written to disk.</p>
       </div>
       <button id="btn-test" class="btn btn-secondary btn-block">Test Connection</button>
       <span id="test-status" class="status-msg"></span>
@@ -111,7 +119,7 @@
         <div class="template-form">
           <input type="text" id="tpl-name" placeholder="Command name (e.g. review)">
           <input type="text" id="tpl-label" placeholder="Label (e.g. Code Review)">
-          <input type="text" id="tpl-fields" placeholder="Fields: input (or Email, Draft, ...)">
+          <input type="text" id="tpl-fields" placeholder="Fields: input (or Requirement, Text)">
           <textarea id="tpl-template" rows="3" placeholder="Template text. Use {input} or {Email} {Draft} for placeholders"></textarea>
           <button id="btn-add-template" class="btn btn-primary btn-block btn-sm">Add Template</button>
         </div>
@@ -133,6 +141,6 @@
       <span id="status-indicator"></span>
     </div>
   </div>
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

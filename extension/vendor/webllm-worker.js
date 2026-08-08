@@ -1,0 +1,1 @@
+import{b as r}from"./chunks/chunk-ZZEZZEE7.js";var e;chrome.runtime.onConnect.addListener(n=>{n.name==="web_llm_service_worker"&&(e?e.setPort(n):e=new r(n),n.onMessage.addListener(e.onmessage.bind(e)))});

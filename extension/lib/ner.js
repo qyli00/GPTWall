@@ -14,12 +14,24 @@ const ENTITY_PATTERNS = [
     regex: /\b(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)?\d{3}[-.\s]?\d{4}\b/g,
   },
   {
+    type: 'credit_card',
+    regex: /\b(?:\d[ -]*?){13,19}\b/g,
+  },
+  {
+    type: 'api_key',
+    regex: /\b(?:sk|pk)-[A-Za-z0-9_-]{16,}\b/g,
+  },
+  {
     type: 'url',
     regex: /\bhttps?:\/\/[^\s<>\"]+/gi,
   },
   {
     type: 'date',
     regex: /\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b/g,
+  },
+  {
+    type: 'year',
+    regex: /\b(?:19|20)\d{2}\b/g,
   },
   {
     type: 'date',
@@ -44,6 +56,10 @@ const ENTITY_PATTERNS = [
   {
     type: 'ip_address',
     regex: /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g,
+  },
+  {
+    type: 'postal_address',
+    regex: /\b\d{1,6}\s+[A-Z][A-Za-z0-9.'-]*(?:\s+[A-Z][A-Za-z0-9.'-]*){0,4}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way)\.?\b/g,
   },
   {
     type: 'organization',
@@ -134,7 +150,7 @@ export function extractEntities(text) {
 
   // Build graph
   const nodes = [];
-  for (const [id, type] of entities) {
+  for (const [id, type] of removeNestedEntities(entities)) {
     nodes.push({ id, type });
   }
 
@@ -145,7 +161,7 @@ function detectPersonNames(text) {
   const names = new Set();
 
   // Pattern 1: Title + capitalized words (e.g., "Dr. John Smith")
-  const titlePattern = /\b(?:Mr|Mrs|Ms|Miss|Dr|Prof|President|CEO)\.\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)/g;
+  const titlePattern = /\b(?:Mr|Mrs|Ms|Miss|Dr|Prof|President|CEO)\.?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)/g;
   let match;
   while ((match = titlePattern.exec(text))) {
     names.add(match[1]);
@@ -200,20 +216,56 @@ function detectLocations(text) {
  * Annotate text with detected entities — returns HTML with entity spans.
  */
 export function annotateText(text) {
-  const { nodes } = extractEntities(text);
-  let result = text;
+  const input = String(text || '');
+  const { nodes } = extractEntities(input);
+  const matches = [];
 
-  // Sort by length descending to avoid partial replacements
-  const sorted = [...nodes].sort((a, b) => b.id.length - a.id.length);
-
-  for (const node of sorted) {
-    const regex = new RegExp(`(?<!<[^>]*)\\b${escapeRegex(node.id)}\\b`, 'g');
-    result = result.replace(regex, `<mark class="ner-entity" data-type="${node.type}" title="${node.type}">${node.id}</mark>`);
+  for (const node of nodes) {
+    const regex = new RegExp(escapeRegex(node.id), 'g');
+    let match;
+    while ((match = regex.exec(input))) {
+      matches.push({ start: match.index, end: regex.lastIndex, node });
+      if (regex.lastIndex === match.index) regex.lastIndex += 1;
+    }
   }
 
-  return result;
+  // Build HTML from source offsets so entity text is never matched inside
+  // previously generated markup and special characters remain escaped.
+  matches.sort((left, right) =>
+    left.start - right.start || (right.end - right.start) - (left.end - left.start)
+  );
+  const parts = [];
+  let cursor = 0;
+  for (const match of matches) {
+    if (match.start < cursor) continue;
+    parts.push(escapeHtml(input.slice(cursor, match.start)));
+    const type = escapeHtml(match.node.type);
+    parts.push(`<mark class="ner-entity" data-type="${type}" title="${type}">${escapeHtml(input.slice(match.start, match.end))}</mark>`);
+    cursor = match.end;
+  }
+  parts.push(escapeHtml(input.slice(cursor)));
+  return parts.join('');
 }
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function removeNestedEntities(entities) {
+  const entries = [...entities.entries()];
+  return entries.filter(([id, type]) => !entries.some(([otherId, otherType]) =>
+    otherType === type
+    && otherId !== id
+    && otherId.length > id.length
+    && otherId.toLocaleLowerCase().includes(id.toLocaleLowerCase())
+  ));
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

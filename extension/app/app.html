@@ -7,10 +7,29 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <div class="app-layout">
-    <div id="main-content" class="main-panel"></div>
-    <div id="sidebar-content" class="sidebar-panel"></div>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-lockup" aria-label="GPTWall policy studio">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="28" height="28"><path d="M24 3 42 10.5v11.3c0 11.3-7.4 19.8-18 23.2C13.4 41.6 6 33.1 6 21.8V10.5L24 3Z" fill="currentColor"/><path d="M18.5 23v-4.5a5.5 5.5 0 0 1 11 0V23" fill="none" stroke="white" stroke-width="3" stroke-linecap="round"/><rect x="15.5" y="22" width="17" height="12" rx="3" fill="white"/><circle cx="24" cy="28" r="1.8" fill="currentColor"/></svg>
+        </span>
+        <span>
+          <strong>GPTWall</strong>
+          <small>Policy Studio</small>
+        </span>
+      </div>
+      <div id="dataset-summary" class="topbar-summary" aria-live="polite"></div>
+      <div id="backend-summary" class="backend-pill" aria-live="polite"></div>
+    </header>
+
+    <nav id="workflow-content" class="workflow" aria-label="Policy authoring progress"></nav>
+
+    <div id="app-layout" class="app-layout">
+      <main id="main-content" class="main-panel"></main>
+      <aside id="sidebar-content" class="sidebar-panel" aria-label="Policy studio"></aside>
+    </div>
   </div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
   <script type="module" src="app.js"></script>
 </body>
 </html>

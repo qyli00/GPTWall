@@ -12,6 +12,7 @@ import * as Sidebar from './components/sidebar.js';
 
 let currentView = null;
 const unsubscribers = [];
+let backendLabel = 'Built-in detection';
 
 /** Bootstrap the app into the DOM. */
 export function init() {
@@ -28,9 +29,22 @@ export function init() {
 
   // React to view changes
   unsubscribers.push(subscribe('view', () => renderView(mainEl)));
+  unsubscribers.push(subscribe('view', renderAppChrome));
+  unsubscribers.push(subscribe('prompts', renderAppChrome));
+  unsubscribers.push(subscribe('datasetName', renderAppChrome));
+  unsubscribers.push(subscribe('records', renderAppChrome));
+  unsubscribers.push(subscribe('sidebarCollapsed', renderAppChrome));
   unsubscribers.push(subscribe('records', () => Sidebar.refresh()));
   unsubscribers.push(subscribe('suggestions', () => Sidebar.refresh()));
   unsubscribers.push(subscribe('currentTransform', () => Sidebar.refresh()));
+  const refreshPreview = () => {
+    if (getState().view === 'preview') PreviewTable.refresh();
+  };
+  unsubscribers.push(subscribe('suggestions', refreshPreview));
+  unsubscribers.push(subscribe('currentTransform', refreshPreview));
+  unsubscribers.push(subscribe('method', refreshPreview));
+  unsubscribers.push(subscribe('paramValue', refreshPreview));
+  unsubscribers.push(subscribe('context', refreshPreview));
 
   // Also refresh annotator when examples change
   unsubscribers.push(subscribe('posExamples', () => {
@@ -41,10 +55,13 @@ export function init() {
   }));
 
   // Initial render
+  renderAppChrome();
   renderView(mainEl);
 
   // Load saved policies from storage
   loadRecordsFromStorage();
+
+  loadBackendSummary();
 
   // Load bundled sample data
   loadBundledData();
@@ -78,11 +95,66 @@ async function loadBundledData() {
     const url = chrome.runtime.getURL('sample/eval_dataset.json');
     const response = await fetch(url);
     const data = await response.json();
-    loadDataset(data);
+    // Do not overwrite a dataset the user imported while the sample was loading.
+    if (getState().prompts.length === 0) {
+      loadDataset(data, { name: 'Bundled evaluation sample' });
+    }
   } catch (e) {
     // Not critical — user can load their own dataset
     console.log('No bundled dataset found; user can load manually.');
   }
+}
+
+function renderAppChrome() {
+  const { view, prompts, records, datasetName, sidebarCollapsed } = getState();
+  const datasetSummary = document.getElementById('dataset-summary');
+  const backendSummary = document.getElementById('backend-summary');
+  const workflow = document.getElementById('workflow-content');
+  const sidebar = document.getElementById('sidebar-content');
+
+  if (datasetSummary) {
+    datasetSummary.innerHTML = prompts.length
+      ? `<span class="summary-dot"></span><strong>${esc(datasetName || 'Dataset')}</strong><span>${prompts.length.toLocaleString()} prompts</span>`
+      : '<span class="summary-dot is-muted"></span><span>No dataset loaded</span>';
+  }
+  if (backendSummary) backendSummary.textContent = backendLabel;
+  sidebar?.classList.toggle('is-collapsed', sidebarCollapsed);
+
+  if (workflow) {
+    const activeStep = view === 'local' ? 2 : view === 'preview' ? 3 : records.length ? 4 : 1;
+    const steps = [
+      ['1', 'Choose examples', 'Browse or import prompts'],
+      ['2', 'Teach the policy', 'Mark sensitive and allowed text'],
+      ['3', 'Test coverage', 'Review transformations and errors'],
+      ['4', 'Activate', 'Save and use the policy'],
+    ];
+    workflow.innerHTML = steps.map(([number, label, help], index) => {
+      const step = index + 1;
+      const stateClass = step === activeStep ? 'is-active' : step < activeStep ? 'is-complete' : '';
+      return `<div class="workflow-step ${stateClass}">
+        <span class="workflow-number">${step < activeStep ? '&#10003;' : number}</span>
+        <span><strong>${label}</strong><small>${help}</small></span>
+      </div>`;
+    }).join('<span class="workflow-line" aria-hidden="true"></span>');
+  }
+}
+
+function loadBackendSummary() {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  chrome.storage.local.get(['backend', 'model'], result => {
+    backendLabel = result.backend === 'webllm'
+      ? `On-device LLM${result.model ? ` · ${result.model}` : ''}`
+      : result.backend === 'llm'
+        ? `Local/API model${result.model ? ` · ${result.model}` : ''}`
+        : 'Built-in detection · local';
+    renderAppChrome();
+  });
+}
+
+function esc(value) {
+  const div = document.createElement('div');
+  div.textContent = value || '';
+  return div.innerHTML;
 }
 
 /** Cleanup everything. */

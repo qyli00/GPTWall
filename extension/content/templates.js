@@ -3,8 +3,8 @@
  * Expands slash commands into full prompts before sending.
  *
  * Two formats:
- *   Single-param:  /command content here
- *   Multi-param:   /command [Email] email text [Draft] draft text
+ *   Single-param:  %command content here
+ *   Multi-param:   %command [Email] email text [Draft] draft text
  *
  * [Field] markers appear at the beginning of each section.
  * Everything between two markers (or to end of input) is that field's content.
@@ -22,8 +22,13 @@ const BUILTIN_TEMPLATES = [
   {
     name: 'rewrite',
     label: 'Rewrite text',
-    fields: ['input'],
-    template: 'Rewrite the following to be clear and well-structured. Preserve the original meaning:\n\n{input}',
+    fields: ['Requirement', 'Text'],
+    optionalFields: ['Requirement'],
+    defaults: { Requirement: 'natural, concise, and clear' },
+    aliases: { Requirement: ['Style', 'Requirements', 'Instruction'], Text: ['Input', 'Content'] },
+    fallbackField: 'Text',
+    usage: '%rewrite <text> or %rewrite [Requirement] … [Text] …',
+    template: 'Rewrite the following text while preserving its meaning. Follow this requirement: {Requirement}.\n\n{Text}',
   },
   {
     name: 'reply',
@@ -97,7 +102,7 @@ const BUILTIN_TEMPLATES = [
  */
 function expandTemplate(text, customTemplates) {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('%')) return { expanded: text, matched: false, commandName: '' };
+  if (!trimmed.startsWith('%')) return { expanded: text, matched: false, valid: false, commandName: '' };
 
   // Extract command name (first word after %)
   const spaceIdx = trimmed.indexOf(' ');
@@ -110,21 +115,44 @@ function expandTemplate(text, customTemplates) {
   const body = trimmed.substring(endIdx).trim();
 
   // Find matching template
-  const allTemplates = [...BUILTIN_TEMPLATES, ...(customTemplates || [])];
+  const allTemplates = [...BUILTIN_TEMPLATES, ...normalizeCustomTemplates(customTemplates)];
   const template = allTemplates.find(t => t.name.toLowerCase() === commandName);
 
-  if (!template) return { expanded: text, matched: false, commandName };
+  if (!template) return { expanded: text, matched: false, valid: false, commandName };
 
   // Parse fields from body
-  const values = parseFields(body, template.fields);
+  const parsed = parseFields(body, template);
+  const optionalFields = new Set(template.optionalFields || []);
+  const missingFields = template.fields.filter(field =>
+    !optionalFields.has(field) && !String(parsed.values[field] || '').trim()
+  );
+  const errors = [];
+  if (missingFields.length) {
+    errors.push(`Add ${missingFields.map(field => `[${field}]`).join(' and ')}.`);
+  }
+  if (parsed.duplicateFields.length) {
+    errors.push(`Use ${parsed.duplicateFields.map(field => `[${field}]`).join(', ')} only once.`);
+  }
+  const valid = errors.length === 0;
+  if (!valid) {
+    return {
+      expanded: text,
+      matched: true,
+      valid: false,
+      error: errors.join(' '),
+      missingFields,
+      duplicateFields: parsed.duplicateFields,
+      commandName,
+    };
+  }
 
   // Substitute into template
   let expanded = template.template;
-  for (const [field, value] of Object.entries(values)) {
+  for (const [field, value] of Object.entries(parsed.values)) {
     expanded = expanded.split(`{${field}}`).join(value.trim());
   }
 
-  return { expanded, matched: true, commandName };
+  return { expanded, matched: true, valid: true, error: '', missingFields: [], commandName };
 }
 
 /**
@@ -140,53 +168,55 @@ function expandTemplate(text, customTemplates) {
  * @param {Array<string>} fields - Expected field names from template definition
  * @returns {Object} Map of field name → value
  */
-function parseFields(body, fields) {
-  // Single-field: everything is "input"
-  if (fields.length === 1) {
-    return { [fields[0]]: body };
-  }
-
-  // Multi-field: split on [FieldName] markers
-  const values = {};
+function parseFields(body, template) {
+  const fields = template.fields || ['input'];
+  const values = { ...(template.defaults || {}) };
+  const aliases = new Map();
   for (const field of fields) {
-    values[field] = '';
+    values[field] = values[field] || '';
+    aliases.set(field.toLowerCase(), field);
+    for (const alias of template.aliases?.[field] || []) aliases.set(alias.toLowerCase(), field);
   }
 
-  // Build regex to find [FieldName] markers (case-insensitive)
-  const markerPattern = fields.map(f => `\\[${escapeRegex(f)}\\]`).join('|');
-  const regex = new RegExp(`(${markerPattern})`, 'gi');
-
-  const parts = body.split(regex).filter(s => s.length > 0);
-
-  let currentField = null;
-  for (const part of parts) {
-    // Check if this part is a field marker
-    const markerMatch = part.match(/^\[(.+)\]$/);
-    if (markerMatch) {
-      const fieldName = markerMatch[1];
-      // Find matching field (case-insensitive)
-      const matched = fields.find(f => f.toLowerCase() === fieldName.toLowerCase());
-      if (matched) {
-        currentField = matched;
-        continue;
-      }
-    }
-
-    // Append content to current field
-    if (currentField) {
-      values[currentField] += part;
-    } else if (fields.length > 0) {
-      // Content before any marker goes to first field
-      values[fields[0]] += part;
-    }
+  // Single-field templates remain a zero-syntax shortcut.
+  if (fields.length === 1) {
+    const marker = new RegExp(`^\\[${escapeRegex(fields[0])}\\]\\s*`, 'i');
+    values[fields[0]] = body.replace(marker, '');
+    return { values, duplicateFields: [] };
   }
 
-  // Trim all values
-  for (const key of Object.keys(values)) {
-    values[key] = values[key].trim();
+  const markerRegex = /\[([^\]\r\n]+)\]/g;
+  const recognized = [];
+  let match;
+  while ((match = markerRegex.exec(body))) {
+    const field = aliases.get(match[1].trim().toLowerCase());
+    if (field) recognized.push({ field, start: match.index, end: markerRegex.lastIndex });
   }
 
-  return values;
+  // Optional-parameter templates can still accept `%command plain text`.
+  if (recognized.length === 0) {
+    const fallback = template.fallbackField || fields[0];
+    values[fallback] = body;
+    return { values: trimValues(values), duplicateFields: [] };
+  }
+
+  const duplicateFields = [];
+  const seen = new Set();
+  const leadingText = body.slice(0, recognized[0].start).trim();
+  if (leadingText) {
+    const fallback = template.fallbackField || fields[0];
+    values[fallback] = `${values[fallback] || ''} ${leadingText}`.trim();
+  }
+
+  recognized.forEach((marker, index) => {
+    if (seen.has(marker.field) && !duplicateFields.includes(marker.field)) duplicateFields.push(marker.field);
+    seen.add(marker.field);
+    const nextStart = recognized[index + 1]?.start ?? body.length;
+    const content = body.slice(marker.end, nextStart).trim();
+    values[marker.field] = `${values[marker.field] || ''} ${content}`.trim();
+  });
+
+  return { values: trimValues(values), duplicateFields };
 }
 
 /**
@@ -199,7 +229,7 @@ function getCommandSuggestions(partial, customTemplates) {
   if (!partial.startsWith('%')) return [];
 
   const query = partial.substring(1).toLowerCase();
-  const allTemplates = [...BUILTIN_TEMPLATES, ...(customTemplates || [])];
+  const allTemplates = [...BUILTIN_TEMPLATES, ...normalizeCustomTemplates(customTemplates)];
 
   if (!query) return allTemplates;
 
@@ -213,14 +243,49 @@ function getCommandSuggestions(partial, customTemplates) {
  * Format a template's usage hint.
  */
 function getUsageHint(template) {
+  if (template.usage) return template.usage;
   if (template.fields.length === 1 && template.fields[0] === 'input') {
     return `%${template.name} <text>`;
   }
   return `%${template.name} ${template.fields.map(f => `[${f}] ...`).join(' ')}`;
 }
 
-function escapeRegex(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function trimValues(values) {
+  for (const key of Object.keys(values)) values[key] = String(values[key] || '').trim();
+  return values;
+}
+
+function normalizeCustomTemplates(templates) {
+  const builtinNames = new Set(BUILTIN_TEMPLATES.map(template => template.name));
+  const seen = new Set();
+  const normalized = [];
+  for (const item of Array.isArray(templates) ? templates : []) {
+    const name = typeof item?.name === 'string' ? item.name.trim().toLowerCase() : '';
+    const fields = Array.isArray(item?.fields)
+      ? item.fields.map(field => String(field || '').trim()).filter(Boolean)
+      : [];
+    const fieldKeys = fields.map(field => field.toLowerCase());
+    if (!/^[a-z][a-z0-9-]*$/.test(name)
+      || builtinNames.has(name)
+      || seen.has(name)
+      || typeof item?.template !== 'string'
+      || !item.template.trim()
+      || fields.length === 0
+      || new Set(fieldKeys).size !== fields.length
+      || fields.some(field => !item.template.includes(`{${field}}`))) continue;
+    seen.add(name);
+    normalized.push({
+      name,
+      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : name,
+      fields,
+      template: item.template,
+    });
+  }
+  return normalized;
+}
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // ─── Exports (for content script IIFE, attached to a namespace) ──────────────
@@ -228,6 +293,7 @@ function escapeRegex(s) {
 if (typeof window !== 'undefined') {
   window.__gptwall_templates = {
     expandTemplate,
+    parseFields,
     getCommandSuggestions,
     getUsageHint,
     BUILTIN_TEMPLATES,

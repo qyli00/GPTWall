@@ -1,259 +1,158 @@
 # GPTWall
 
-A lightweight Chrome extension that acts as a **privacy-preserving firewall** for LLM prompts. Define policies to identify and protect sensitive information in text data before it reaches AI models.
+GPTWall is a Manifest V3 Chrome extension that helps people identify and transform personal information before a prompt is sent to an AI service. It extends the programming-by-example workflow from the [GPTWall paper](https://www.haojianj.in/resource/pdf/GPTWall.pdf) with a full policy studio, live coverage previews, prompt templates, multiple extraction backends, and protection on supported chat sites.
 
-## What It Does
+## What it does
 
-GPTWall lets you:
+- Imports prompt datasets with or without pre-extracted entity graphs.
+- Detects privacy-relevant information with built-in heuristics, an on-device WebLLM model, or an OpenAI-compatible server.
+- Lets an author mark examples as **Protect** or **Allow** directly in prompt text.
+- Synthesizes explainable policies at three scopes: selected values, exact semantic types, and related types.
+- Adds context rules based on co-occurring semantic information types.
+- Shows stable before/after previews and coverage counts before activation.
+- Applies replace, noise, mask, generalize, or anonymize transformations on ChatGPT, Claude, and Gemini.
+- Expands reusable `%commands`, including a robust `%rewrite` shortcut.
 
-- **Load prompt datasets** with or without pre-extracted entity graphs
-- **Auto-detect entities** via built-in NER, in-browser LLM (WebLLM), or a local LLM server
-- **Annotate text** by marking snippets as sensitive (block) or non-sensitive (allow)
-- **Auto-generate privacy policies** via a snowball learning algorithm that generalizes from your annotations
-- **Apply transformations** — replace, noisify, mask, fuzzy, or anonymize sensitive entities
-- **Preview affected data** to see exactly which text snippets a policy will transform
-- **Export policies** as JSON for integration with downstream privacy pipelines
+The built-in detector and WebLLM operate locally. Selecting an external API server sends extraction requests to that configured server.
 
-All processing can happen **entirely locally** — no data needs to leave the device.
+## Install
 
-## Architecture
+The checked-in `extension/vendor/` directory contains the browser-compatible WebLLM bundle, so the extension can be loaded directly:
 
-```
-extension/
-├── manifest.json              # Chrome Extension Manifest V3
-├── background.js              # Service worker (lifecycle events)
-├── content/                   # Content scripts (injected into LLM chat sites)
-│   ├── content.js             # Input interception, privacy replacement, response recovery
-│   └── templates.js           # Slash command prompt templates (%polish, %reply, etc.)
-├── popup/                     # Extension popup (settings, templates, quick launch)
-│   ├── popup.html
-│   ├── popup.css
-│   └── popup.js
-├── app/                       # Full-page dashboard UI
-│   ├── app.html               # Entry point (opens in new tab)
-│   ├── app.css                # All styles (single file, no framework)
-│   ├── app.js                 # App bootstrap + view router
-│   └── components/            # Modular UI components
-│       ├── prompt-table.js    # Paginated, searchable prompt list
-│       ├── text-annotator.js  # Text annotation view
-│       ├── preview-table.js   # Preview of policy-affected snippets
-│       └── sidebar.js         # Policy manager + suggestion builder
-├── lib/                       # Core logic (no UI dependencies)
-│   ├── backend.js             # Backend orchestrator (routes NER / WebLLM / LLM server)
-│   ├── ner.js                 # Built-in regex/heuristic entity detection
-│   ├── webllm.js              # In-browser LLM via WebLLM (Qwen2.5-3B, optional)
-│   ├── llm-client.js          # Generic OpenAI-compatible API client
-│   ├── privacy-engine.js      # Snowball algorithm, differential privacy, watermarking
-│   └── store.js               # Lightweight reactive state management
-├── icons/                     # Extension icons (SVG)
-└── sample/                    # Bundled sample dataset
-    └── eval_dataset.json
-```
+1. Open `chrome://extensions/` in Chrome 124 or newer.
+2. Enable **Developer mode**.
+3. Select **Load unpacked** and choose the `extension/` directory.
+4. Pin GPTWall, open its popup, and choose a backend.
 
-## Backend Options
+WebLLM additionally requires working WebGPU support. Its model files are downloaded only after confirmation and are cached by the browser.
 
-GPTWall supports three backends — choose based on your needs:
+## Backends
 
-| Backend | Setup | Entity Detection | Rewriting | Privacy |
-|---------|-------|-----------------|-----------|---------|
-| **Built-in NER** (default) | Zero config | Regex/heuristic PII detection | Mask & anonymize only | Fully local |
-| **In-Browser LLM** (WebLLM) | One-click model download (~2GB) | Full KG extraction | All methods | Fully local |
-| **Local LLM Server** | Run Ollama/LM Studio | Full KG extraction | All methods | Fully local |
+| Backend | Setup | Extraction quality | Data path |
+|---|---|---|---|
+| **Built-in detection** | None | Fast regex and name/location heuristics | On device |
+| **WebLLM** | Confirm a model download | Fine-grained semantic extraction | On device |
+| **OpenAI-compatible server** | Server URL, model, optional key | Depends on selected model | Configured server |
 
-### Built-in NER (Default)
+The bundled WebLLM choices are:
 
-Works immediately with no setup. Detects common PII patterns:
-- Person names, emails, phone numbers, SSNs
-- Dates, monetary values, percentages
-- URLs, IP addresses, organizations, locations
+- `Llama-3.2-1B-Instruct-q4f16_1-MLC` — recommended, approximately 879 MB runtime VRAM.
+- `Llama-3.2-3B-Instruct-q4f16_1-MLC` — better semantic labels, approximately 2.3 GB runtime VRAM.
 
-Limited to `mask` and `anonymize` transformations (no LLM-powered rewrites).
+The WebLLM engine runs behind the extension service worker. Popup and dashboard pages reconnect to it instead of each creating an unrelated model instance. A browser may still suspend a Manifest V3 service worker; GPTWall reconnects and reloads cached model assets on demand.
 
-### In-Browser LLM (WebLLM)
+For an external server, GPTWall requests the narrow host permission when the user tests or saves the URL. API keys are retained only in `chrome.storage.session` and must be entered again after a browser restart.
 
-Runs **Qwen2.5-3B** directly in the browser via WebGPU — no server needed. The model is only downloaded when you explicitly opt in (~2GB one-time download, cached afterward).
+## Policy authoring workflow
 
-Enables all features: full knowledge graph extraction, spoof/noisify/flip/replace, text rewriting, and consistency checking.
+1. **Choose examples** — import a JSON dataset, search it, and open a prompt.
+2. **Teach the policy** — select text and mark it **Protect** or **Allow**.
+3. **Choose scope** — compare an exact-value rule with semantic-type generalizations and their coverage.
+4. **Add context** — optionally restrict the rule to prompts containing another information type.
+5. **Choose a method** — configure replacement text, mask character, or numeric noise.
+6. **Test coverage** — inspect actual before/after output and correct false positives or negatives.
+7. **Activate** — save the policy; editing updates it in place without deleting the prior version first.
 
-**Requirements:** Chrome 113+ with WebGPU support and a GPU with 4GB+ VRAM.
+The policy studio can be collapsed to a narrow rail. The floating chat-site toolbar can also be minimized, moved, and restored.
 
-### Local LLM Server
+## Prompt templates
 
-Connect to any **OpenAI-compatible** API server running on your machine:
+Type `%` in a supported chat input to browse commands. Template expansion happens before privacy-policy processing, so sensitive information introduced through a template is still reviewed.
 
-| Server | Default URL | Install |
-|--------|------------|---------|
-| **Ollama** | `http://localhost:11434` | `brew install ollama && ollama run qwen2.5:3b` |
-| **LM Studio** | `http://localhost:1234` | Download from lmstudio.ai |
-| **vLLM** | `http://localhost:8000` | `pip install vllm` |
-| **LocalAI** | `http://localhost:8080` | See localai.io |
-| **OpenAI API** | `https://api.openai.com` | Requires API key |
+`%rewrite` supports both a zero-syntax shortcut and named optional parameters:
 
-Any model works. Recommended: `qwen2.5:3b`, `phi3`, `llama3`, `gemma2`.
+```text
+%rewrite This paragraph needs work.
 
-## Installation
-
-1. Clone or download this repository
-2. Open Chrome and navigate to `chrome://extensions/`
-3. Enable **Developer mode** (toggle in the top-right corner)
-4. Click **Load unpacked** and select the `extension/` folder
-5. The GPTWall icon will appear in your extensions toolbar
-
-## Usage
-
-### Setting Up
-
-1. Click the GPTWall extension icon in the toolbar
-2. Choose a backend:
-   - **Built-in NER** — ready to go, no setup needed
-   - **In-Browser LLM** — click "Download Model" to install Qwen2.5-3B (~2GB)
-   - **Local LLM Server** — enter your server URL and model name
-3. Click **Save Settings**
-4. Click **Open GPTWall Dashboard** to launch the full interface
-
-### Auto-Protect on LLM Sites
-
-GPTWall automatically activates on supported chat sites:
-
-- **ChatGPT** (chatgpt.com)
-- **Claude** (claude.ai)
-- **Gemini** (gemini.google.com)
-
-When you type in the chat input:
-1. GPTWall detects sensitive entities (names, emails, SSNs, etc.)
-2. Before sending, it replaces them according to your saved policies
-3. When the LLM responds, it recovers the original entities so you see real names
-
-A floating toolbar in the bottom-left shows protection status and lets you:
-- Toggle protection on/off
-- View all active replacements (original → sent as)
-- Clear mappings when starting a new conversation
-
-### Prompt Templates (Slash Commands)
-
-Type `%` in any supported chat site to use prompt templates:
-
-**Single-field** — just `/command` followed by your content:
-```
-%polish Here is my rough draft of the quarterly report...
-%reply Hey John, thanks for sending the Q3 numbers...
-%tldr [paste long article here]
-%fix function foo() { reutrn x + }
+%rewrite [Requirement] natural and concise
+[Text] This paragraph needs work.
 ```
 
-**Multi-field** — use `[Field]` markers to separate sections:
-```
-%reply2 [Email] Hey team, the deadline is moved to Friday...
-[Draft] Thanks for letting me know, I'll adjust the schedule
+The optional requirement defaults to `natural, concise, and clear`. Field names are case-insensitive, may appear in either order, and accept these aliases:
 
-%translate [Language] Spanish [Text] Please review the attached document
+- Requirement: `[Requirement]`, `[Requirements]`, `[Style]`, or `[Instruction]`
+- Text: `[Text]`, `[Input]`, or `[Content]`
 
-%compare [Text1] First version of the proposal
-[Text2] Revised version with client feedback
-```
+Missing required fields and duplicate field markers stop the send action and show a useful error rather than leaking the raw template syntax.
 
-**Built-in templates:**
+Other built-ins include `%polish`, `%reply`, `%reply2`, `%tldr`, `%fix`, `%explain`, `%translate`, `%compare`, `%formal`, `%casual`, and `%draft`. Custom commands can be created in the popup with comma-separated field names and matching `{Field}` placeholders.
 
-| Command | Description | Fields |
-|---------|-------------|--------|
-| `%polish` | Rewrite to be natural and concise | input |
-| `%rewrite` | Rewrite for clarity | input |
-| `%reply` | Reply to an email | input |
-| `%reply2` | Reply with your draft | Email, Draft |
-| `%tldr` | Summarize key points | input |
-| `%fix` | Fix code issues | input |
-| `%explain` | Explain code step by step | input |
-| `%translate` | Translate text | Language, Text |
-| `%compare` | Compare two texts | Text1, Text2 |
-| `%formal` | Make text formal | input |
-| `%casual` | Make text casual | input |
-| `%draft` | Polish a rough draft | input |
+## Dataset format
 
-**Custom templates:** Add your own via the extension popup under "Prompt Templates". Define the command name, field names, and template text with `{field}` placeholders.
-
-### Dashboard Workflow
-
-1. **Load Data** — Click "Load Dataset" to import a JSON file, or let the bundled sample load automatically. Datasets without entity graphs are auto-annotated using your selected backend.
-
-2. **Browse Prompts** — Scroll through the paginated table. Use the search bar to filter.
-
-3. **Annotate** — Click a prompt row to enter the annotation view:
-   - Select text and click **Sensitive** (red) to mark it as private
-   - Select text and click **Non-sensitive** (green) to mark it as safe
-   - The sidebar auto-generates policy suggestions via the snowball algorithm
-
-4. **Configure Policy** — In the sidebar:
-   - Choose a transformation method (replace, noisify, mask, fuzzy, anonymize)
-   - Set parameters (replacement value, noise range, mask character)
-   - Click a suggestion to preview affected snippets
-
-5. **Generate Policy** — Click the checkmark to save
-
-6. **Export** — Click the download button to export all policies as JSON
-
-### Dataset Format
-
-Input JSON should be an array of objects:
+The import accepts either an array of prompts or an object containing a prompt array. Each row is normalized and receives a stable unique ID.
 
 ```json
 {
   "id": "unique-id",
-  "title": "Prompt Title",
-  "prompt": "The full prompt text...",
-  "user": "User Name",
-  "context": "Use case category",
-  "timestamp": "2024-01-15 10:30:00",
+  "title": "Prompt title",
+  "prompt": "The full prompt text",
+  "context": "Optional use-case category",
   "graph": {
-    "nodes": [{ "id": "Entity Name", "type": "entity_type" }],
-    "edges": [{ "source": "Entity1", "target": "Entity2", "label": "relationship" }]
+    "nodes": [
+      { "id": "Alice Chen", "type": "personal_name" },
+      { "id": "2024", "type": "employment_start_year" }
+    ],
+    "edges": []
   }
 }
 ```
 
-The `graph` field is optional — GPTWall will auto-extract entities using the configured backend if it's missing.
+`graph` is optional. Missing graphs are extracted with the selected backend. Large imports use bounded concurrency, progress reporting, cancellation, and per-row fallback to the built-in detector if model extraction fails.
 
-## Transformation Methods
+## Transformation behavior
 
-| Method | Description | Requires LLM |
-|--------|-------------|:---:|
-| **Replace** | Substitute entities with a specified value | No |
-| **Noisify** | Add noise to numbers, or replace text with similar words | Yes (for text) |
-| **Mask** | Replace with mask characters (e.g., `***`) | No |
-| **Fuzzy** | Replace with semantically opposite alternatives | Yes |
-| **Anonymize** | Remove entities entirely | No |
+| Method | Result |
+|---|---|
+| **Replace** | Uses author-provided synthetic text, or a typed placeholder. |
+| **Noisify** | Perturbs numbers while preserving currency, grouping, decimals, and suffixes; text becomes a similar typed placeholder. |
+| **Mask** | Replaces letters and numbers while retaining punctuation and basic shape. |
+| **Generalize** | Converts values to a broader label such as `[Approximate date]` or `[General area]`. |
+| **Anonymize** | Uses stable typed aliases such as `[Person 1]`. |
 
-Transformations use differential privacy mechanisms (Laplace noise, exponential mechanism) and deterministic watermarking for auditability.
+Replacements are generated longest-first, avoid collisions, and are mapped back in model responses where practical. The chat toolbar shows exactly what was replaced and can clear conversation mappings.
 
-## Privacy Guarantees
+### Privacy claim boundary
 
-- **Differential Privacy** — Calibrated Laplace noise with configurable epsilon
-- **Exponential Mechanism** — Text candidates selected with bounded sensitivity
-- **Watermarking** — Deterministic seeded selection for audit trails
-- **Local Processing** — All backends can run fully on-device
+The code contains Laplace-noise and exponential-sampling primitives inspired by the paper, but GPTWall does **not** currently implement an end-to-end differential-privacy accounting system. There is no declared neighboring-dataset model, global privacy budget, or composition accounting across prompts. Do not describe every transformation as providing a formal differential-privacy guarantee.
+
+## Architecture
+
+```text
+extension/
+├── app/                 Policy authoring dashboard
+├── content/             Chat-site interception, toolbar, and templates
+├── lib/                 Extraction, policy, storage, and model logic
+├── popup/               Backend and template settings
+├── sample/              Bundled example dataset
+├── vendor/              Generated WebLLM runtime bundle
+├── background.js        Extension lifecycle and WebLLM worker entry
+└── manifest.json        Manifest V3 configuration
+scripts/                 WebLLM build and extension checks
+tests/                   Node regression tests
+```
 
 ## Development
 
-No build step required:
+```bash
+npm install
+npm run build:webllm
+npm run check
+```
 
-1. Edit files in `extension/`
-2. Go to `chrome://extensions/`
-3. Click the refresh icon on the GPTWall card
-4. Reopen the dashboard tab
+Run `npm run build:webllm` after changing the WebLLM dependency or either entry file in `scripts/`. Reload the unpacked extension after changing extension code.
+
+Automated checks cover policy synthesis/refinement, malformed policy data, stable import IDs, non-destructive editing, numeric formatting, NER output safety, and template parsing. A real-Chrome smoke test is still required to validate WebGPU compatibility and model download/inference on each target GPU/browser combination.
+
+## Technical review
+
+See [docs/technical-audit.md](docs/technical-audit.md) for the bugs found in the previous implementation, the implemented corrections, and remaining limitations.
 
 ## Citation
 
-If you use GPTWall in your research, please cite the following paper:
+This project builds on:
 
-```bibtex
-@article{li2024governing,
-  title={Governing Open Vocabulary Data Leaks Using an Edge LLM Through Programming by Example},
-  author={Li, Qingyun and others},
-  year={2024}
-}
-```
-
-> Qingyun Li et al. "Governing Open Vocabulary Data Leaks Using an Edge LLM Through Programming by Example."
+> Qingyun Li et al. “Governing Open Vocabulary Data Leaks Using an Edge LLM Through Programming by Example.” 2024. DOI: [10.1145/3699760](https://doi.org/10.1145/3699760).
 
 ## License
 
-See repository for license information.
+See the repository for license information.

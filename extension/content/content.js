@@ -25,6 +25,17 @@
   let responseObserver = null;
   let toolbarEl = null;
   let autocompleteEl = null;
+  let sendButton = null;
+  let formElement = null;
+  let toolbarMinimized = false;
+  let toolbarPosition = null;
+  let pendingReview = false;
+  let backend = 'ner';
+  let processing = false;
+  let protectedSnapshot = '';
+  let bypassUntil = 0;
+  let backendModulePromise = null;
+  let conversationKey = `${location.pathname}${location.search}`;
 
   // Replacement maps
   const forwardMap = new Map();
@@ -40,10 +51,13 @@
     console.log(`[GPTWall] Activated on ${siteConfig.name}`);
 
     // Load policies, templates, and enabled state from storage
-    chrome.storage.local.get(['records', 'gptwall_enabled', 'customTemplates'], (result) => {
+    chrome.storage.local.get(['records', 'gptwall_enabled', 'customTemplates', 'toolbarMinimized', 'toolbarPosition', 'backend'], (result) => {
       policies = result.records || [];
       customTemplates = result.customTemplates || [];
       enabled = result.gptwall_enabled !== false;
+      toolbarMinimized = result.toolbarMinimized === true;
+      toolbarPosition = result.toolbarPosition || null;
+      backend = result.backend || 'ner';
       setup();
     });
 
@@ -55,6 +69,11 @@
         enabled = changes.gptwall_enabled.newValue !== false;
         updateToolbar();
       }
+      if (changes.toolbarMinimized) {
+        toolbarMinimized = changes.toolbarMinimized.newValue === true;
+        updateToolbar();
+      }
+      if (changes.backend) backend = changes.backend.newValue || 'ner';
     });
   }
 
@@ -63,9 +82,19 @@
     hookInput();
     watchResponses();
 
-    // Re-hook periodically since SPAs rebuild the DOM
+    // Re-hook periodically since SPAs rebuild both composers and send buttons.
     setInterval(() => {
-      if (!document.contains(inputElement)) hookInput();
+      const nextConversationKey = `${location.pathname}${location.search}`;
+      if (nextConversationKey !== conversationKey) {
+        conversationKey = nextConversationKey;
+        forwardMap.clear();
+        reverseMap.clear();
+        anonCounters = {};
+        pendingReview = false;
+        protectedSnapshot = '';
+        updateToolbar();
+      }
+      hookInput();
       if (!document.contains(toolbarEl)) createToolbar();
     }, 2000);
   }
@@ -73,8 +102,20 @@
   // ─── Input Interception ──────────────────────────────────────────────────────
 
   function hookInput() {
-    inputElement = findElement(siteConfig.inputSelectors);
-    if (!inputElement) return;
+    const nextInput = findElement(siteConfig.inputSelectors);
+    if (!nextInput) return;
+    const nextSendButton = findElement(siteConfig.sendSelectors);
+    const nextForm = nextInput.closest('form');
+    if (nextInput === inputElement && nextSendButton === sendButton && nextForm === formElement) return;
+
+    inputElement?.removeEventListener('keydown', handleKeydown, true);
+    inputElement?.removeEventListener('input', handleInputChange, true);
+    sendButton?.removeEventListener('click', handleSend, true);
+    formElement?.removeEventListener('submit', handleSend, true);
+
+    inputElement = nextInput;
+    sendButton = nextSendButton;
+    formElement = nextForm;
 
     // Intercept keyboard Enter (send shortcut)
     inputElement.addEventListener('keydown', handleKeydown, true);
@@ -83,15 +124,13 @@
     inputElement.addEventListener('input', handleInputChange, true);
 
     // Find and intercept send button clicks
-    const sendBtn = findElement(siteConfig.sendSelectors);
-    if (sendBtn) {
-      sendBtn.addEventListener('click', handleSend, true);
+    if (sendButton) {
+      sendButton.addEventListener('click', handleSend, true);
     }
 
     // Also intercept form submissions
-    const form = inputElement.closest('form');
-    if (form) {
-      form.addEventListener('submit', handleSend, true);
+    if (formElement) {
+      formElement.addEventListener('submit', handleSend, true);
     }
   }
 
@@ -99,37 +138,65 @@
     if (!enabled || !inputElement) return false;
     const text = siteConfig.getInputText(inputElement).trim();
     if (!text) return false;
+    if (text === protectedSnapshot) return false;
     // If text starts with %, it has a template that hasn't been expanded yet
     if (text.startsWith('%')) return true;
     // If there are active policies, check if any entities are still unprotected
     if (policies.length > 0) {
+      if (backend !== 'ner') return true;
       const graph = extractEntitiesLocal(text);
       for (const policy of policies) {
         if (!policy.done) continue;
-        const targets = getTargetsFromGraph(graph, policy);
+        const targets = getTargetsFromGraph(graph, policy, text);
         for (const target of targets) {
-          if (text.includes(target) && !forwardMap.has(target)) return true;
+          if (text.toLocaleLowerCase().includes(target.toLocaleLowerCase()) && forwardMap.get(target) !== target) return true;
         }
       }
     }
     return false;
   }
 
-  function handleKeydown(e) {
+  async function handleKeydown(e) {
+    if (Date.now() < bypassUntil) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      if (!needsProcessing()) return; // already clean — let send through
-      if (interceptAndReplace()) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
+      if (!needsProcessing()) {
+        pendingReview = false;
+        updateToolbar();
+        return; // already clean — let send through
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (processing) return;
+      processing = true;
+      updateToolbar();
+      try {
+        const handled = await interceptAndReplace();
+        if (!handled) releaseOriginalSend();
+      } finally {
+        processing = false;
+        updateToolbar();
       }
     }
   }
 
-  function handleSend(e) {
-    if (!needsProcessing()) return; // already clean — let send through
-    if (interceptAndReplace()) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
+  async function handleSend(e) {
+    if (Date.now() < bypassUntil) return;
+    if (!needsProcessing()) {
+      pendingReview = false;
+      updateToolbar();
+      return; // already clean — let send through
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (processing) return;
+    processing = true;
+    updateToolbar();
+    try {
+      const handled = await interceptAndReplace();
+      if (!handled) releaseOriginalSend();
+    } finally {
+      processing = false;
+      updateToolbar();
     }
   }
 
@@ -138,7 +205,7 @@
    * Replaces text in the input box for user review. Does NOT send.
    * @returns {boolean} true if any modifications were made
    */
-  function interceptAndReplace() {
+  async function interceptAndReplace() {
     if (!enabled || !inputElement) return false;
 
     let text = siteConfig.getInputText(inputElement);
@@ -151,6 +218,10 @@
     if (tpl && text.trim().startsWith('%')) {
       const result = tpl.expandTemplate(text, customTemplates);
       if (result.matched) {
+        if (result.valid === false) {
+          showNotification(result.error || 'Complete the template fields before sending.');
+          return true;
+        }
         text = result.expanded;
         modified = true;
       }
@@ -158,34 +229,37 @@
 
     // Step 2: Apply privacy policies (if any)
     if (policies.length > 0) {
-      const graph = extractEntitiesLocal(text);
+      const graph = await extractGraphConfigured(text);
 
-      if (graph.nodes.length > 0) {
-        for (const policy of policies) {
-          if (!policy.done) continue;
+      // Run policies even with an empty extracted graph: exact-value rules do
+      // not depend on an entity detector recognizing the selected value.
+      for (const policy of policies) {
+        if (!policy.done) continue;
 
-          const targets = getTargetsFromGraph(graph, policy);
+        const targets = getTargetsFromGraph(graph, policy, text)
+          .sort((left, right) => right.length - left.length);
 
-          for (const target of targets) {
-            if (!text.includes(target)) continue;
+        for (const target of targets) {
+          if (!text.toLocaleLowerCase().includes(target.toLocaleLowerCase())) continue;
 
-            if (!forwardMap.has(target)) {
-              const replacement = generateReplacement(target, policy, graph);
-              forwardMap.set(target, replacement);
-              reverseMap.set(replacement, target);
-            }
-
-            const replacement = forwardMap.get(target);
-            const regex = new RegExp(escapeRegex(target), 'g');
-            text = text.replace(regex, replacement);
-            modified = true;
+          if (!forwardMap.has(target)) {
+            const replacement = ensureUniqueReplacement(generateReplacement(target, policy, graph), target);
+            forwardMap.set(target, replacement);
+            reverseMap.set(replacement, target);
           }
+
+          const replacement = forwardMap.get(target);
+          const regex = new RegExp(escapeRegex(target), 'gi');
+          text = text.replace(regex, replacement);
+          modified = true;
         }
       }
     }
 
     if (modified) {
+      protectedSnapshot = text;
       siteConfig.setInputText(inputElement, text);
+      pendingReview = true;
       updateToolbar();
       const entityCount = forwardMap.size;
       const msg = entityCount > 0
@@ -197,6 +271,30 @@
     return modified;
   }
 
+  async function extractGraphConfigured(text) {
+    if (backend === 'ner') return extractEntitiesLocal(text);
+    try {
+      if (!backendModulePromise) {
+        backendModulePromise = import(chrome.runtime.getURL('lib/backend.js'));
+      }
+      const module = await backendModulePromise;
+      return await module.extractGraph(text);
+    } catch (error) {
+      console.warn('[GPTWall] Configured backend failed; using built-in detection.', error);
+      showNotification('On-device model unavailable; used built-in detection for this prompt.');
+      return extractEntitiesLocal(text);
+    }
+  }
+
+  function releaseOriginalSend() {
+    if (!sendButton) {
+      showNotification('No sensitive data found — send again to continue.');
+      return;
+    }
+    bypassUntil = Date.now() + 800;
+    setTimeout(() => sendButton.click(), 0);
+  }
+
   // ─── Template Autocomplete ────────────────────────────────────────────────────
 
   function handleInputChange() {
@@ -204,6 +302,7 @@
     if (!tpl || !inputElement) { hideAutocomplete(); return; }
 
     const text = siteConfig.getInputText(inputElement).trim();
+    if (protectedSnapshot && text !== protectedSnapshot) protectedSnapshot = '';
 
     // Only show autocomplete for slash commands on the first line
     const firstLine = text.split('\n')[0];
@@ -226,11 +325,12 @@
     }
 
     const tpl = window.__gptwall_templates;
-    autocompleteEl.innerHTML = suggestions.slice(0, 8).map(s => `
-      <div class="gptwall-ac-item" data-cmd="${s.name}">
-        <span class="gptwall-ac-cmd">%${s.name}</span>
-        <span class="gptwall-ac-label">${escapeHtml(s.label)}</span>
-        <span class="gptwall-ac-hint">${escapeHtml(tpl.getUsageHint(s))}</span>
+    const visibleSuggestions = suggestions.slice(0, 8);
+    autocompleteEl.innerHTML = visibleSuggestions.map((suggestion, index) => `
+      <div class="gptwall-ac-item" data-index="${index}">
+        <span class="gptwall-ac-cmd">%${escapeHtml(suggestion.name)}</span>
+        <span class="gptwall-ac-label">${escapeHtml(suggestion.label)}</span>
+        <span class="gptwall-ac-hint">${escapeHtml(tpl.getUsageHint(suggestion))}</span>
       </div>
     `).join('');
 
@@ -243,10 +343,10 @@
     // Bind click handlers
     autocompleteEl.querySelectorAll('.gptwall-ac-item').forEach(item => {
       item.addEventListener('click', () => {
-        const cmd = item.dataset.cmd;
-        const tplObj = [...(tpl.BUILTIN_TEMPLATES), ...customTemplates].find(t => t.name === cmd);
+        const tplObj = visibleSuggestions[Number(item.dataset.index)];
         if (tplObj) {
-          const hint = tplObj.fields.length === 1 && tplObj.fields[0] === 'input'
+          const cmd = tplObj.name;
+          const hint = tplObj.fallbackField || (tplObj.fields.length === 1 && tplObj.fields[0] === 'input')
             ? `%${cmd} `
             : `%${cmd} ${tplObj.fields.map(f => `[${f}] `).join('')}`;
           siteConfig.setInputText(inputElement, hint);
@@ -345,6 +445,7 @@
         <button id="gptwall-toggle" title="Toggle protection"></button>
         <button id="gptwall-view" title="View replacements">&#128270;</button>
         <button id="gptwall-clear" title="Clear mappings for new conversation">&#8635;</button>
+        <button id="gptwall-minimize" title="Minimize GPTWall" aria-label="Minimize GPTWall">&#8250;</button>
       </div>
       <div id="gptwall-panel" style="display:none">
         <div id="gptwall-panel-header">
@@ -357,6 +458,13 @@
 
     document.body.appendChild(toolbarEl);
     injectStyles();
+
+    if (toolbarPosition && Number.isFinite(toolbarPosition.left) && Number.isFinite(toolbarPosition.top)) {
+      toolbarEl.style.right = 'auto';
+      toolbarEl.style.bottom = 'auto';
+      toolbarEl.style.left = `${Math.max(8, Math.min(toolbarPosition.left, window.innerWidth - 64))}px`;
+      toolbarEl.style.top = `${Math.max(8, Math.min(toolbarPosition.top, window.innerHeight - 48))}px`;
+    }
 
     // Bind events
     toolbarEl.querySelector('#gptwall-toggle').addEventListener('click', () => {
@@ -375,12 +483,21 @@
       forwardMap.clear();
       reverseMap.clear();
       anonCounters = {};
+      pendingReview = false;
+      protectedSnapshot = '';
       updateToolbar();
       showNotification('Mappings cleared');
     });
 
     toolbarEl.querySelector('#gptwall-panel-close').addEventListener('click', () => {
       toolbarEl.querySelector('#gptwall-panel').style.display = 'none';
+    });
+
+    toolbarEl.querySelector('#gptwall-minimize').addEventListener('click', () => {
+      toolbarMinimized = !toolbarMinimized;
+      if (toolbarMinimized) toolbarEl.querySelector('#gptwall-panel').style.display = 'none';
+      chrome.storage.local.set({ toolbarMinimized });
+      updateToolbar();
     });
 
     // ── Drag to move ──
@@ -410,14 +527,20 @@
       if (!dragState) return;
       const dx = e.clientX - dragState.startX;
       const dy = e.clientY - dragState.startY;
-      toolbarEl.style.left = (dragState.origLeft + dx) + 'px';
-      toolbarEl.style.top = (dragState.origTop + dy) + 'px';
+      const rect = toolbarEl.getBoundingClientRect();
+      const left = Math.max(8, Math.min(dragState.origLeft + dx, window.innerWidth - rect.width - 8));
+      const top = Math.max(8, Math.min(dragState.origTop + dy, window.innerHeight - rect.height - 8));
+      toolbarEl.style.left = left + 'px';
+      toolbarEl.style.top = top + 'px';
     });
 
     document.addEventListener('mouseup', () => {
       if (!dragState) return;
       toolbarEl.classList.remove('dragging');
       dragState = null;
+      const rect = toolbarEl.getBoundingClientRect();
+      toolbarPosition = { left: Math.round(rect.left), top: Math.round(rect.top) };
+      chrome.storage.local.set({ toolbarPosition });
     });
 
     updateToolbar();
@@ -428,16 +551,26 @@
 
     const statusEl = toolbarEl.querySelector('#gptwall-status');
     const toggleEl = toolbarEl.querySelector('#gptwall-toggle');
+    const minimizeEl = toolbarEl.querySelector('#gptwall-minimize');
     const count = forwardMap.size;
+    toolbarEl.classList.toggle('minimized', toolbarMinimized);
+    minimizeEl.innerHTML = toolbarMinimized ? '&#8249;' : '&#8250;';
+    minimizeEl.title = toolbarMinimized ? 'Expand GPTWall' : 'Minimize GPTWall';
+    minimizeEl.setAttribute('aria-label', minimizeEl.title);
 
-    if (!enabled) {
+    if (processing) {
+      statusEl.textContent = 'CHECKING';
+      statusEl.style.color = '#93c5fd';
+      toggleEl.textContent = '…';
+      toggleEl.title = 'Checking prompt locally';
+    } else if (!enabled) {
       statusEl.textContent = 'OFF';
       statusEl.style.color = '#e53935';
       toggleEl.textContent = '▶';
       toggleEl.title = 'Enable protection';
     } else {
-      statusEl.textContent = count > 0 ? `${count} protected` : 'ON';
-      statusEl.style.color = count > 0 ? '#F9A825' : '#43a047';
+      statusEl.textContent = pendingReview ? 'REVIEW' : count > 0 ? `${count} protected` : 'ON';
+      statusEl.style.color = pendingReview ? '#fbbf24' : count > 0 ? '#F9A825' : '#43a047';
       toggleEl.textContent = '⏸';
       toggleEl.title = 'Disable protection';
     }
@@ -471,7 +604,9 @@
   }
 
   function injectStyles() {
+    if (document.getElementById('gptwall-styles')) return;
     const style = document.createElement('style');
+    style.id = 'gptwall-styles';
     style.textContent = `
       #gptwall-toolbar {
         position: fixed;
@@ -494,7 +629,15 @@
         box-shadow: 0 4px 24px rgba(0,0,0,.25), 0 0 0 1px rgba(255,255,255,.06);
         user-select: none;
         backdrop-filter: blur(8px);
+        transition: padding .18s, gap .18s, border-radius .18s;
       }
+      #gptwall-toolbar.minimized #gptwall-toolbar-inner { gap: 4px; padding: 9px 10px; border-radius: 14px; }
+      #gptwall-toolbar.minimized #gptwall-status,
+      #gptwall-toolbar.minimized #gptwall-toggle,
+      #gptwall-toolbar.minimized #gptwall-view,
+      #gptwall-toolbar.minimized #gptwall-clear,
+      #gptwall-toolbar.minimized #gptwall-panel { display: none !important; }
+      #gptwall-toolbar.minimized #gptwall-minimize { color: #cbd5e1; }
       #gptwall-logo {
         display: flex;
         align-items: center;
@@ -737,33 +880,62 @@
 
   function findElement(selectors) {
     for (const sel of selectors) {
-      const el = document.querySelector(sel);
-      if (el) return el;
+      const candidates = document.querySelectorAll(sel);
+      for (const element of candidates) {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        if (rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none') {
+          return element;
+        }
+      }
     }
     return null;
   }
 
   // ─── Policy Engine (self-contained for content script) ───────────────────────
 
-  function getTargetsFromGraph(graph, policy) {
-    if (!policy || !graph?.nodes) return [];
+  function getTargetsFromGraph(graph, policy, text = '') {
+    const fields = Array.isArray(policy?.fields) ? policy.fields : [];
+    if (fields.length === 0) return [];
+    const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
     const targets = [];
 
-    for (const node of graph.nodes) {
-      const denyField = policy.fields.find(f => f.type === 'label_pos');
-      if (denyField?.data.some(e => e.val === node.id)) { targets.push(node.id); continue; }
+    // Context is expressed as a co-occurring semantic type, as in the paper.
+    const contexts = Array.isArray(policy.context) ? policy.context.filter(Boolean) : [];
+    if (contexts.length && !contexts.some(context =>
+      nodes.some(node => typesMatchLocal(node.type, context))
+    )) return [];
 
-      const allowField = policy.fields.find(f => f.type === 'label_neg');
-      if (allowField?.data.some(e => e.val === node.id)) continue;
+    // Value policies must work even when local NER does not recognize the value.
+    for (const field of fields.filter(item => item.type === 'label_pos')) {
+      for (const item of Array.isArray(field.data) ? field.data : []) {
+        const value = String(item?.val || '');
+        if (value && text.toLocaleLowerCase().includes(value.toLocaleLowerCase())) targets.push(value);
+      }
+    }
 
-      for (const field of policy.fields) {
-        if (field.type === 'type' && field.data.some(e => e.val === node.type && e.label === 'pos')) {
+    for (const node of nodes) {
+      if (!node?.id) continue;
+      const nodeValue = String(node.id).toLocaleLowerCase();
+      const denyField = fields.find(field => field.type === 'label_pos');
+      if (denyField?.data?.some(item => String(item.val).toLocaleLowerCase() === nodeValue)) {
+        targets.push(node.id);
+        continue;
+      }
+
+      const allowField = fields.find(field => field.type === 'label_neg');
+      if (allowField?.data?.some(item => String(item.val).toLocaleLowerCase() === nodeValue)) continue;
+
+      for (const field of fields) {
+        if (field.type !== 'type' || !Array.isArray(field.data)) continue;
+        if (field.data.some(item => item.label === 'neg' && typesMatchLocal(node.type, item.val))) break;
+        if (field.data.some(item => item.label !== 'neg' && typesMatchLocal(node.type, item.val))) {
           targets.push(node.id);
           break;
         }
       }
     }
-    return targets;
+    return [...new Set(targets)];
   }
 
   function generateReplacement(entity, policy, graph) {
@@ -773,36 +945,103 @@
     const method = policy.method || 'anonymize';
 
     switch (method) {
-      case 'mask':
-        const ch = policy.param || '*';
-        return ch.repeat(Math.ceil(entity.length / ch.length)).slice(0, entity.length);
-      case 'replace':
-        return policy.param || `[${type.toUpperCase()}]`;
-      case 'noisify': {
-        const num = entity.match(/^[\d,.]+$/);
-        if (num) {
-          const val = parseFloat(entity.replace(/,/g, ''));
-          const range = parseFloat(policy.param) || 0.5;
-          const noise = (Math.random() - 0.5) * 2 * range * val;
-          return entity.includes('.') ? (val + noise).toFixed(2) : Math.round(val + noise).toString();
-        }
-        return genAnonLabel(type);
+      case 'mask': {
+        const character = policy.param || '•';
+        return entity.replace(/[\p{L}\p{N}]/gu, () => character);
       }
-      case 'anonymize':
+      case 'replace':
+        return policy.param || `[Synthetic ${humanizeTypeLocal(type)}]`;
+      case 'noisify':
+        return noisifyEntity(entity, Number(policy.param) || 10, type);
+      case 'fuzzify':
       case 'fuzzy':
+        return generalizeEntity(type);
+      case 'anonymize':
       default:
         return genAnonLabel(type);
     }
   }
 
   function genAnonLabel(type) {
-    if (!anonCounters[type]) anonCounters[type] = 0;
-    anonCounters[type]++;
-    return `[${type.charAt(0).toUpperCase() + type.slice(1)}_${anonCounters[type]}]`;
+    const key = normalizeTypeLocal(type) || 'sensitive data';
+    if (!anonCounters[key]) anonCounters[key] = 0;
+    anonCounters[key]++;
+    return `[${humanizeTypeLocal(type).replace(/\b\w/g, letter => letter.toUpperCase())}_${anonCounters[key]}]`;
   }
 
   function getEntityType(entity, graph) {
-    return graph?.nodes?.find(n => n.id === entity)?.type || 'entity';
+    return graph?.nodes?.find(node =>
+      String(node.id).toLocaleLowerCase() === String(entity).toLocaleLowerCase()
+    )?.type || 'sensitive_data';
+  }
+
+  function ensureUniqueReplacement(replacement, entity) {
+    let candidate = String(replacement || '');
+    if (!candidate || candidate.toLocaleLowerCase() === entity.toLocaleLowerCase()) {
+      candidate = genAnonLabel(getEntityType(entity, { nodes: [] }));
+    }
+    let index = 2;
+    while (reverseMap.has(candidate) && reverseMap.get(candidate) !== entity) {
+      candidate = candidate.endsWith(']')
+        ? `${candidate.slice(0, -1)}_${index}]`
+        : `${replacement} [${index}]`;
+      index += 1;
+    }
+    return candidate;
+  }
+
+  function noisifyEntity(entity, percent, type) {
+    const match = String(entity).match(/[-+]?\d[\d,]*(?:\.\d+)?/);
+    if (!match) return `[Similar ${humanizeTypeLocal(type)}]`;
+    const raw = match[0];
+    const value = Number(raw.replace(/,/g, ''));
+    if (!Number.isFinite(value)) return genAnonLabel(type);
+    const delta = value * (Math.random() - 0.5) * 2 * Math.abs(percent) / 100;
+    const decimals = raw.includes('.') ? raw.split('.')[1].length : 0;
+    const formatted = new Intl.NumberFormat('en-US', {
+      useGrouping: raw.includes(','),
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }).format(value + delta);
+    return entity.slice(0, match.index) + formatted + entity.slice(match.index + raw.length);
+  }
+
+  function generalizeEntity(type) {
+    const normalized = normalizeTypeLocal(type);
+    if (normalized === 'location') return '[General area]';
+    if (normalized === 'date') return '[Approximate date]';
+    if (normalized === 'age') return '[Age range]';
+    if (normalized === 'money') return '[Approximate amount]';
+    if (normalized === 'person') return '[Person]';
+    if (normalized === 'organization') return '[Organization]';
+    return `[General ${humanizeTypeLocal(type)}]`;
+  }
+
+  function typesMatchLocal(left, right) {
+    const a = normalizeTypeLocal(left);
+    const b = normalizeTypeLocal(right);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const generic = new Set(['data', 'detail', 'entity', 'information', 'number', 'value']);
+    const rightWords = new Set(b.split(' '));
+    return a.split(' ').some(word => rightWords.has(word) && !generic.has(word));
+  }
+
+  function normalizeTypeLocal(type) {
+    const value = humanizeTypeLocal(type);
+    if (/\b(person|personal name|person name|employee name|name)\b/.test(value)) return 'person';
+    if (/\b(email|email address)\b/.test(value)) return 'email';
+    if (/\b(phone|telephone)\b/.test(value)) return 'phone';
+    if (/\b(amount|currency|price|revenue|salary|cost|budget|money)\b/.test(value)) return 'money';
+    if (/\b(year|date|birthday|timestamp|time)\b/.test(value)) return 'date';
+    if (/\bage\b/.test(value)) return 'age';
+    if (/\b(location|city|country|state|province|region)\b/.test(value)) return 'location';
+    if (/\b(company|organisation|organization)\b/.test(value)) return 'organization';
+    return value;
+  }
+
+  function humanizeTypeLocal(type) {
+    return String(type || 'sensitive data').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
   // ─── NER (self-contained for content script) ─────────────────────────────────
@@ -811,9 +1050,16 @@
     { type: 'email', regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g },
     { type: 'phone', regex: /\b(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)?\d{3}[-.\s]?\d{4}\b/g },
     { type: 'ssn', regex: /\b\d{3}-\d{2}-\d{4}\b/g },
-    { type: 'money', regex: /\$[\d,]+(?:\.\d{2})?/g },
+    { type: 'credit_card', regex: /\b(?:\d[ -]*?){13,19}\b/g },
+    { type: 'api_key', regex: /\b(?:sk|pk)-[A-Za-z0-9_-]{16,}\b/g },
+    { type: 'url', regex: /\bhttps?:\/\/[^\s<>"']+/gi },
+    { type: 'money', regex: /(?:[$€£¥]\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|million|billion|thousand))\b/gi },
+    { type: 'percentage', regex: /\b\d+(?:\.\d+)?%\b/g },
+    { type: 'date', regex: /\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b/g },
     { type: 'date', regex: /\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.?\s+\d{1,2}(?:,?\s+\d{4})?\b/gi },
+    { type: 'year', regex: /\b(?:19|20)\d{2}\b/g },
     { type: 'ip_address', regex: /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g },
+    { type: 'postal_address', regex: /\b\d{1,6}\s+[A-Z][A-Za-z0-9.'-]*(?:\s+[A-Z][A-Za-z0-9.'-]*){0,4}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way)\.?\b/g },
     { type: 'organization', regex: /\b[A-Z][A-Za-z&']+(?: [A-Z][A-Za-z&']+)* (?:Inc|Corp|LLC|Ltd|Co|Company|Foundation|University|Hospital)\b\.?/g },
   ];
 
@@ -872,7 +1118,16 @@
       if (!SKIP.has(c.toLowerCase()) && !NAMES.has(c.toLowerCase())) entities.set(c, 'location');
     }
 
-    return { nodes: [...entities.entries()].map(([id, type]) => ({ id, type })), edges: [] };
+    const entries = [...entities.entries()];
+    const nodes = entries
+      .filter(([id, type]) => !entries.some(([otherId, otherType]) =>
+        otherType === type
+        && otherId !== id
+        && otherId.length > id.length
+        && otherId.toLocaleLowerCase().includes(id.toLocaleLowerCase())
+      ))
+      .map(([id, type]) => ({ id, type }));
+    return { nodes, edges: [] };
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────────

@@ -1,215 +1,262 @@
-/**
- * TextAnnotator Component
- * Renders prompt text with annotation highlighting.
- * Handles marking text as sensitive/non-sensitive without DOM mutation leaks.
- */
+/** Text annotation workspace for positive (protect) and negative (allow) examples. */
 
 import { getState, setState } from '../../lib/store.js';
 import { snowball, getTargets } from '../../lib/privacy-engine.js';
 
 let container = null;
-let selectionData = null;
+let selectionData = '';
 
-export function mount(el) {
-  container = el;
+export function mount(element) {
+  container = element;
   render();
 }
 
 export function unmount() {
-  selectionData = null;
+  selectionData = '';
   container = null;
 }
 
 function render() {
   if (!container) return;
   const { currentPrompt, posExamples, negExamples, suggestions, currentTransform, records } = getState();
-  if (!currentPrompt) return;
+  if (!currentPrompt) {
+    setState({ view: 'list' });
+    return;
+  }
 
+  const promptPos = posExamples.filter(exampleMatchesPrompt(currentPrompt));
+  const promptNeg = negExamples.filter(exampleMatchesPrompt(currentPrompt));
   const annotatedHtml = buildAnnotatedHtml(
     currentPrompt.prompt,
-    currentPrompt.title,
-    currentPrompt.graph,
+    currentPrompt,
     posExamples,
     negExamples,
     suggestions,
     currentTransform,
-    records
+    records,
   );
 
   container.innerHTML = `
-    <div class="annotator">
-      <div class="annotator-toolbar">
-        <button class="btn btn-sm" id="btn-back-to-list" title="Back to list">
-          <span class="icon">&#8592;</span> Back
-        </button>
-        <div class="annotator-actions">
-          <button class="btn btn-sensitive" id="btn-mark-pos" title="Mark as sensitive">
-            <span class="icon">&#9888;</span> Sensitive
-          </button>
-          <button class="btn btn-safe" id="btn-mark-neg" title="Mark as non-sensitive">
-            <span class="icon">&#10003;</span> Non-sensitive
-          </button>
-          <button class="btn btn-sm" id="btn-clear-mark" title="Clear marking">
-            <span class="icon">&#10005;</span> Clear
-          </button>
+    <section class="annotator">
+      <div class="page-heading">
+        <div>
+          <p class="page-eyebrow">Teach by example</p>
+          <h2>What should GPTWall protect here?</h2>
+          <p>Select the smallest meaningful phrase. Mark it sensitive to expand coverage, or allowed to teach an exception.</p>
         </div>
       </div>
-      <div class="annotator-header">
-        <h3>${esc(currentPrompt.title)}</h3>
-        <span class="context-tag">${esc(currentPrompt.context || '')}</span>
+
+      <div class="annotator-toolbar">
+        <button class="btn btn-sm" id="btn-back-to-list"><span aria-hidden="true">←</span> Prompt library</button>
+        <div class="annotator-actions">
+          <span class="selection-hint" id="selection-hint">Select text below to label it</span>
+          <button class="btn btn-sensitive" id="btn-mark-pos" disabled><span aria-hidden="true">●</span> Protect</button>
+          <button class="btn btn-safe" id="btn-mark-neg" disabled><span aria-hidden="true">✓</span> Allow</button>
+          <button class="btn btn-sm" id="btn-clear-mark" disabled>Remove label</button>
+          ${(posExamples.length || negExamples.length) ? '<button class="btn btn-sm btn-danger-ghost" id="btn-reset-examples">Reset examples</button>' : ''}
+        </div>
       </div>
-      <div class="annotator-body" id="annotator-text">${annotatedHtml}</div>
-    </div>
+
+      <article class="annotator-card">
+        <header class="annotator-header">
+          <div>
+            <h3>${esc(currentPrompt.title)}</h3>
+            <div class="annotator-meta">
+              ${currentPrompt.context ? `<span class="context-tag">${esc(currentPrompt.context)}</span>` : ''}
+              ${currentPrompt.user ? `<span class="selection-hint">${esc(currentPrompt.user)}</span>` : ''}
+            </div>
+          </div>
+          <div class="annotation-counts">
+            <span class="annotation-count sensitive">${promptPos.length} protected</span>
+            <span class="annotation-count allowed">${promptNeg.length} allowed</span>
+          </div>
+        </header>
+        <div class="annotator-body" id="annotator-text" tabindex="0">${annotatedHtml}</div>
+        <footer class="annotation-legend" aria-label="Annotation legend">
+          <span class="legend-item"><span class="legend-swatch sensitive"></span>Your sensitive examples</span>
+          <span class="legend-item"><span class="legend-swatch allowed"></span>Your allowed exceptions</span>
+          <span class="legend-item"><span class="legend-swatch predicted"></span>Candidate policy coverage</span>
+          <span class="legend-item"><span class="legend-swatch active"></span>Active policy coverage</span>
+        </footer>
+      </article>
+    </section>
   `;
 
   bindEvents();
 }
 
-function buildAnnotatedHtml(text, title, graph, posExamples, negExamples, suggestions, currentTransform, records) {
-  // Collect all spans to highlight, with priority
+function buildAnnotatedHtml(text, prompt, posExamples, negExamples, suggestions, currentTransform, records) {
   const spans = [];
 
-  // Applied policy effects (lowest priority)
   for (const record of records) {
     if (!record.done) continue;
-    for (const nodeId of getTargets(graph, record)) {
-      spans.push({ text: nodeId, cls: 'effect', priority: 1 });
+    for (const value of getTargets(prompt.graph, record)) {
+      spans.push({ text: value, cls: 'effect', priority: 1 });
     }
   }
 
-  // Current suggestion preview
-  const activeSuggestion = suggestions.find(s => s.id === currentTransform);
+  const activeSuggestion = suggestions.find(suggestion => suggestion.id === currentTransform);
   if (activeSuggestion) {
-    for (const nodeId of getTargets(graph, activeSuggestion)) {
-      spans.push({ text: nodeId, cls: 'predict', priority: 2 });
+    for (const value of getTargets(prompt.graph, activeSuggestion)) {
+      spans.push({ text: value, cls: 'predict', priority: 2 });
     }
   }
 
-  // Negative examples
-  for (const neg of negExamples) {
-    if (neg.prompt === title) {
-      spans.push({ text: neg.id, cls: 'negative', priority: 3 });
-    }
+  for (const example of negExamples.filter(exampleMatchesPrompt(prompt))) {
+    spans.push({ text: example.id, cls: 'negative', priority: 3 });
+  }
+  for (const example of posExamples.filter(exampleMatchesPrompt(prompt))) {
+    spans.push({ text: example.id, cls: 'positive', priority: 4 });
   }
 
-  // Positive examples (highest priority)
-  for (const pos of posExamples) {
-    if (pos.prompt === title) {
-      spans.push({ text: pos.id, cls: 'positive', priority: 4 });
-    }
-  }
+  return applyHighlights(String(text || ''), spans);
+}
 
-  // Sort by priority (higher overrides lower)
-  spans.sort((a, b) => b.priority - a.priority);
-
-  // Apply annotations to text — use a simple non-overlapping approach
-  let result = escHtml(text);
-  const applied = new Set();
-
+function applyHighlights(text, spans) {
+  const candidates = [];
   for (const span of spans) {
-    const escapedSpan = escHtml(span.text);
-    if (applied.has(escapedSpan.toLowerCase())) continue;
-    applied.add(escapedSpan.toLowerCase());
-
-    const regex = new RegExp(`(?<!<[^>]*)${escapeRegex(escapedSpan)}`, 'gi');
-    result = result.replace(regex, `<mark class="ann-${span.cls}">${escapedSpan}</mark>`);
+    const needle = String(span.text || '');
+    if (!needle) continue;
+    const haystack = text.toLocaleLowerCase();
+    const query = needle.toLocaleLowerCase();
+    let index = 0;
+    while ((index = haystack.indexOf(query, index)) !== -1) {
+      candidates.push({ ...span, start: index, end: index + needle.length });
+      index += Math.max(needle.length, 1);
+    }
   }
 
-  return result;
+  candidates.sort((left, right) =>
+    right.priority - left.priority || (right.end - right.start) - (left.end - left.start)
+  );
+  const accepted = [];
+  for (const candidate of candidates) {
+    if (accepted.some(item => candidate.start < item.end && candidate.end > item.start)) continue;
+    accepted.push(candidate);
+  }
+  accepted.sort((left, right) => left.start - right.start);
+
+  let cursor = 0;
+  let html = '';
+  for (const item of accepted) {
+    html += escHtml(text.slice(cursor, item.start));
+    html += `<mark class="ann-${item.cls}">${escHtml(text.slice(item.start, item.end))}</mark>`;
+    cursor = item.end;
+  }
+  html += escHtml(text.slice(cursor));
+  return html;
 }
 
 function bindEvents() {
   if (!container) return;
-
   container.querySelector('#btn-back-to-list')?.addEventListener('click', () => {
     setState({ view: 'list', currentPrompt: null });
   });
 
-  const textEl = container.querySelector('#annotator-text');
-  textEl?.addEventListener('mouseup', handleTextSelection);
-
+  const textElement = container.querySelector('#annotator-text');
+  textElement?.addEventListener('mouseup', captureSelection);
+  textElement?.addEventListener('keyup', captureSelection);
   container.querySelector('#btn-mark-pos')?.addEventListener('click', () => markSelection('pos'));
   container.querySelector('#btn-mark-neg')?.addEventListener('click', () => markSelection('neg'));
-  container.querySelector('#btn-clear-mark')?.addEventListener('click', () => clearSelection());
+  container.querySelector('#btn-clear-mark')?.addEventListener('click', clearSelectionLabel);
+  container.querySelector('#btn-reset-examples')?.addEventListener('click', () => {
+    setState({ posExamples: [], negExamples: [], suggestions: [], currentTransform: null });
+    render();
+  });
 }
 
-function handleTextSelection() {
+function captureSelection() {
   const selection = window.getSelection();
-  const text = selection.toString().trim();
-  if (text) {
-    selectionData = text;
-  } else {
-    selectionData = null;
+  const textElement = container?.querySelector('#annotator-text');
+  if (!selection || !textElement || selection.rangeCount === 0) return updateSelection('');
+  const range = selection.getRangeAt(0);
+  const withinAnnotator = textElement.contains(range.commonAncestorContainer)
+    || range.commonAncestorContainer === textElement;
+  updateSelection(withinAnnotator ? selection.toString().trim() : '');
+}
+
+function updateSelection(text) {
+  selectionData = text;
+  const hasSelection = Boolean(text);
+  const hint = container?.querySelector('#selection-hint');
+  if (hint) {
+    hint.textContent = hasSelection ? `Selected: “${truncate(text, 48)}”` : 'Select text below to label it';
+    hint.classList.toggle('has-selection', hasSelection);
+  }
+  for (const selector of ['#btn-mark-pos', '#btn-mark-neg', '#btn-clear-mark']) {
+    const button = container?.querySelector(selector);
+    if (button) button.disabled = !hasSelection;
   }
 }
 
 function markSelection(type) {
   if (!selectionData) return;
   const { currentPrompt, posExamples, negExamples, prompts, suggestions, currentTransform } = getState();
-  const example = { prompt: currentPrompt.title, id: selectionData };
-
-  let newPos = [...posExamples];
-  let newNeg = [...negExamples];
+  const example = { promptId: currentPrompt.id, prompt: currentPrompt.title, id: selectionData };
+  let nextPos = [...posExamples];
+  let nextNeg = [...negExamples];
 
   if (type === 'pos') {
-    if (!newPos.find(p => p.prompt === example.prompt && p.id === example.id)) {
-      newPos = [example, ...newPos];
-    }
-    newNeg = newNeg.filter(x => x.id !== selectionData || x.prompt !== currentPrompt.title);
+    if (!nextPos.some(matchesExample(example))) nextPos.unshift(example);
+    nextNeg = nextNeg.filter(item => !matchesExample(example)(item));
   } else {
-    if (!newNeg.find(n => n.prompt === example.prompt && n.id === example.id)) {
-      newNeg = [example, ...newNeg];
-    }
-    newPos = newPos.filter(x => x.id !== selectionData || x.prompt !== currentPrompt.title);
+    if (!nextNeg.some(matchesExample(example))) nextNeg.unshift(example);
+    nextPos = nextPos.filter(item => !matchesExample(example)(item));
   }
 
-  const activeSuggestion = suggestions.find(s => s.id === currentTransform);
-  const paramsList = snowball(prompts, newPos, newNeg, activeSuggestion);
-  const newSuggestions = paramsList.map((params, i) => ({ id: Date.now() + i, fields: params }));
-
-  setState({
-    posExamples: newPos,
-    negExamples: newNeg,
-    suggestions: newSuggestions,
-  });
-
-  selectionData = null;
-  window.getSelection().removeAllRanges();
-  render();
+  updateSuggestions(prompts, nextPos, nextNeg, suggestions, currentTransform);
 }
 
-function clearSelection() {
+function clearSelectionLabel() {
   if (!selectionData) return;
   const { currentPrompt, posExamples, negExamples, prompts, suggestions, currentTransform } = getState();
+  const example = { promptId: currentPrompt.id, prompt: currentPrompt.title, id: selectionData };
+  const nextPos = posExamples.filter(item => !matchesExample(example)(item));
+  const nextNeg = negExamples.filter(item => !matchesExample(example)(item));
+  updateSuggestions(prompts, nextPos, nextNeg, suggestions, currentTransform);
+}
 
-  const newPos = posExamples.filter(x => x.id !== selectionData || x.prompt !== currentPrompt.title);
-  const newNeg = negExamples.filter(x => x.id !== selectionData || x.prompt !== currentPrompt.title);
-
-  const activeSuggestion = suggestions.find(s => s.id === currentTransform);
-  const paramsList = snowball(prompts, newPos, newNeg, activeSuggestion);
-  const newSuggestions = paramsList.map((params, i) => ({ id: Date.now() + i, fields: params }));
-
+function updateSuggestions(prompts, posExamples, negExamples, suggestions, currentTransform) {
+  const active = suggestions.find(suggestion => suggestion.id === currentTransform);
+  const paramsList = snowball(prompts, posExamples, negExamples, active);
+  const createdAt = Date.now();
+  const nextSuggestions = paramsList.map((fields, index) => ({ id: createdAt + index, fields }));
   setState({
-    posExamples: newPos,
-    negExamples: newNeg,
-    suggestions: newSuggestions,
+    posExamples,
+    negExamples,
+    suggestions: nextSuggestions,
+    currentTransform: nextSuggestions[0]?.id || null,
   });
-
-  selectionData = null;
-  window.getSelection().removeAllRanges();
+  selectionData = '';
+  window.getSelection()?.removeAllRanges();
   render();
 }
 
-function esc(str) {
+function exampleMatchesPrompt(prompt) {
+  return example => example.promptId
+    ? example.promptId === prompt.id
+    : example.prompt === prompt.title;
+}
+
+function matchesExample(expected) {
+  return actual => {
+    const samePrompt = expected.promptId && actual.promptId
+      ? expected.promptId === actual.promptId
+      : expected.prompt === actual.prompt;
+    return samePrompt && expected.id === actual.id;
+  };
+}
+
+function esc(value) {
   const div = document.createElement('div');
-  div.textContent = str;
+  div.textContent = String(value || '');
   return div.innerHTML;
 }
 
-function escHtml(str) {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function escHtml(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function truncate(value, length) {
+  return value.length > length ? `${value.slice(0, length)}…` : value;
 }
