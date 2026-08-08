@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  applyPolicyPreview,
+  getPolicyCoverage,
   getTargets,
   noisifyNumeric,
   snowball,
@@ -79,4 +81,23 @@ test('noisifyNumeric preserves formatted numeric tokens', () => {
 
   assert.equal(noisyMoney, '$10,693');
   assert.equal(noisyPercent, '12.5%');
+});
+
+test('exact-value policies preview selected text even when it is absent from the graph', () => {
+  const policy = {
+    method: 'mask',
+    fields: [{ type: 'label_pos', data: [{ val: 'internal-codename' }] }],
+  };
+  const prompt = {
+    id: 'exact-only',
+    prompt: 'Discuss internal-codename tomorrow.',
+    graph: { nodes: [], edges: [] },
+  };
+
+  const preview = applyPolicyPreview(prompt.prompt, prompt.graph, policy, prompt);
+  const coverage = getPolicyCoverage([prompt], policy);
+
+  assert.equal(preview.replacements.length, 1);
+  assert.doesNotMatch(preview.transformed, /internal-codename/i);
+  assert.deepEqual(coverage, { promptCount: 1, targetCount: 1, typeCount: 0 });
 });

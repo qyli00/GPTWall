@@ -91,6 +91,15 @@ export function loadDataset(data, options = {}) {
     view: 'list',
     currentPrompt: null,
     importStatus: null,
+    posExamples: [],
+    negExamples: [],
+    suggestions: [],
+    currentTransform: null,
+    method: 'anonymize',
+    paramValue: '',
+    context: [],
+    policyNote: '',
+    editingRecordId: null,
   });
   return prompts;
 }

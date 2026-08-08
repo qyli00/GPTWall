@@ -94,17 +94,24 @@ export function snowball(prompts, posExamples, negExamples, currentPolicy = null
   return deduped;
 }
 
-/** Resolve graph nodes targeted by a policy. Invalid imports fail closed. */
-export function getTargets(graph, policy) {
+/** Resolve graph nodes or explicit source values targeted by a policy. */
+export function getTargets(graph, policy, sourceText = '') {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const fields = Array.isArray(policy?.fields) ? policy.fields : [];
-  if (nodes.length === 0 || fields.length === 0) return [];
+  if (fields.length === 0) return [];
 
   const denyValues = valueSet(fields, 'label_pos');
   const allowValues = valueSet(fields, 'label_neg');
   const positiveTypes = typeSet(fields, 'pos');
   const negativeTypes = typeSet(fields, 'neg');
   const targets = [];
+
+  // A user's selected value remains valid even when an extractor does not
+  // classify it as a graph node. This mirrors live content-script enforcement.
+  const source = normalizeValue(sourceText);
+  for (const value of fieldValues(fields, 'label_pos')) {
+    if (source && source.includes(normalizeValue(value))) targets.push(value);
+  }
 
   for (const node of nodes) {
     if (!node || typeof node.id !== 'string' || !node.id.trim()) continue;
@@ -145,12 +152,12 @@ export function getPolicyCoverage(prompts, policy) {
 
   for (const prompt of Array.isArray(prompts) ? prompts : []) {
     if (!policyAppliesToPrompt(policy, prompt)) continue;
-    const targets = getTargets(prompt?.graph, policy);
+    const targets = getTargets(prompt?.graph, policy, prompt?.prompt);
     if (targets.length === 0) continue;
     promptCount += 1;
     targetCount += targets.length;
     for (const target of targets) {
-      const node = prompt.graph.nodes.find(item => item.id === target);
+      const node = prompt?.graph?.nodes?.find(item => normalizeValue(item.id) === normalizeValue(target));
       if (node?.type) types.add(node.type);
     }
   }
@@ -187,8 +194,11 @@ export function applyPolicyPreview(text, graph, policy, prompt = null) {
   }
 
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-  const targets = getTargets(graph, policy)
-    .map(id => ({ id, type: nodes.find(node => node.id === id)?.type || 'sensitive data' }))
+  const targets = getTargets(graph, policy, original)
+    .map(id => ({
+      id,
+      type: nodes.find(node => normalizeValue(node.id) === normalizeValue(id))?.type || 'sensitive data',
+    }))
     .sort((a, b) => b.id.length - a.id.length);
   const counters = new Map();
   const replacements = [];
@@ -357,6 +367,14 @@ function valueSet(fields, type) {
     .filter(field => field?.type === type)
     .flatMap(field => Array.isArray(field.data) ? field.data : [])
     .map(item => normalizeValue(item?.val))
+    .filter(Boolean));
+}
+
+function fieldValues(fields, type) {
+  return uniqueStrings(fields
+    .filter(field => field?.type === type)
+    .flatMap(field => Array.isArray(field.data) ? field.data : [])
+    .map(item => item?.val)
     .filter(Boolean));
 }
 

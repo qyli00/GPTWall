@@ -1,4 +1,5 @@
 import * as WebLLM from '../lib/webllm.js';
+import { testConnection as testLLMConnection } from '../lib/llm-client.js';
 
 document.addEventListener('DOMContentLoaded', () => {
   const elements = {
@@ -114,15 +115,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!(await requestHostPermission(url))) {
         return setStatus(elements.testStatus, 'Host access was not granted.', 'error');
       }
-      const headers = { 'Content-Type': 'application/json' };
-      if (elements.apiKey.value.trim()) headers.Authorization = `Bearer ${elements.apiKey.value.trim()}`;
-      const response = await fetch(`${normalizeUrl(url)}/models`, {
-        headers,
-        signal: AbortSignal.timeout(7000),
+      const result = await testLLMConnection({
+        serverUrl: url,
+        apiKey: elements.apiKey.value.trim(),
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      const models = Array.isArray(data.data) ? data.data.map(item => item.id).filter(Boolean) : [];
+      if (!result.ok) throw new Error(result.error);
+      const models = result.models;
       if (!elements.modelName.value && models[0]) elements.modelName.value = models[0];
       setStatus(elements.testStatus, models.length
         ? `Connected · ${models.slice(0, 3).join(', ')}${models.length > 3 ? '…' : ''}`
@@ -238,11 +236,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Only HTTP(S) model servers are supported.');
     const origin = `${parsed.protocol}//${parsed.hostname}/*`;
     return chrome.permissions.request({ origins: [origin] });
-  }
-
-  function normalizeUrl(url) {
-    const clean = url.replace(/\/+$/, '');
-    return clean.endsWith('/v1') ? clean : `${clean}/v1`;
   }
 
   function setStatus(element, message, kind) {

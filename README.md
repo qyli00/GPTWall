@@ -41,7 +41,7 @@ The bundled WebLLM choices are:
 
 The WebLLM engine runs behind the extension service worker. Popup and dashboard pages reconnect to it instead of each creating an unrelated model instance. A browser may still suspend a Manifest V3 service worker; GPTWall reconnects and reloads cached model assets on demand.
 
-For an external server, GPTWall requests the narrow host permission when the user tests or saves the URL. API keys are retained only in `chrome.storage.session` and must be entered again after a browser restart.
+For an external server, GPTWall requests the narrow host permission when the user tests or saves the URL. Requests are executed by a permission-checked extension service-worker broker, not from a chat site's content-script network context. API keys are retained only in `chrome.storage.session` and must be entered again after a browser restart.
 
 ## Policy authoring workflow
 

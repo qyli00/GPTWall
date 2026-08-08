@@ -24,6 +24,10 @@ The previous extension was usable as a prototype but was not robust enough for r
 | Template UI | Preset buttons used a selector that did not exist; malformed multi-field templates could be sent raw. | Selectors agree, fields are validated, and invalid expansion blocks sending with an error. |
 | Markup safety | Imported/custom labels and some entity annotation paths could become HTML. | UI values are escaped and NER annotation is constructed from non-overlapping source offsets. |
 | API credentials | API keys were stored persistently in `chrome.storage.local`. | Keys are held in `chrome.storage.session` and are cleared on browser restart. |
+| External model networking | Content-script fetches inherited chat-site CORS behavior, while CSP allowed only a few fixed hosts. | All requests use a permission-checked service-worker broker; CSP accepts HTTP(S) only after Chrome host permission is granted. |
+| Exact-value preview | Selected values absent from an extracted graph appeared to have zero coverage even though live protection matched them. | Coverage and preview now resolve explicit values against raw prompt text. |
+| Dataset replacement | A new dataset retained examples, candidates, and edit state from the prior dataset. | Dataset-scoped authoring state resets while saved policies and workspace preferences remain. |
+| Concurrent imports | Overlapping imports shared one mutable global job and could throw or overwrite newer data. | A job-local importer cancels/supersedes older work and only lets the current job commit results. |
 
 ## WebLLM assessment
 

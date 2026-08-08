@@ -2,6 +2,7 @@
 
 import { getState, setState, loadDataset, normalizeDataset } from '../../lib/store.js';
 import { extractGraph, getSettings } from '../../lib/backend.js';
+import { createDatasetImporter } from '../../lib/dataset-import.js';
 
 const PAGE_SIZE = 40;
 let currentPage = 0;
@@ -9,6 +10,7 @@ let filterText = '';
 let container = null;
 let filterTimeout = null;
 let importJob = null;
+const datasetImporter = createDatasetImporter({ normalizeDataset, getSettings, extractGraph });
 
 export function mount(element) {
   container = element;
@@ -151,35 +153,25 @@ async function handleFileLoad(event) {
 
   try {
     const raw = JSON.parse(await file.text());
-    const data = normalizeDataset(raw);
-    const pending = data.filter(entry => entry.graph.nodes.length === 0 && entry.prompt.trim());
-    importJob = { fileName: file.name, done: 0, total: pending.length, cancelled: false, status: 'extracting' };
-    updateImportStatus();
-
-    const settings = await getSettings();
-    // Local regex work is cheap; model requests stay serial to avoid GPU/server contention.
-    const concurrency = settings.backend === 'ner' ? 4 : 1;
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(concurrency, Math.max(1, pending.length)) }, async () => {
-      while (cursor < pending.length && !importJob.cancelled) {
-        const index = cursor;
-        cursor += 1;
-        pending[index].graph = await extractGraph(pending[index].prompt);
-        importJob.done += 1;
+    const result = await datasetImporter.prepare(raw, {
+      fileName: file.name,
+      onProgress(job) {
+        importJob = job;
         updateImportStatus();
-      }
+      },
     });
-    await Promise.all(workers);
+    if (result.status === 'superseded') return;
 
-    loadDataset(data, { name: file.name });
-    const wasCancelled = importJob.cancelled;
+    loadDataset(result.data, { name: file.name });
+    filterText = '';
+    currentPage = 0;
     importJob = null;
     render();
-    showToast(wasCancelled
-      ? `Imported ${data.length} prompts; unfinished rows can be annotated manually.`
-      : `Imported ${data.length} prompts from ${file.name}.`);
+    showToast(result.status === 'cancelled'
+      ? `Imported ${result.data.length} prompts; unfinished rows can be annotated manually.`
+      : `Imported ${result.data.length} prompts from ${file.name}.`);
   } catch (error) {
-    importJob = null;
+    importJob = datasetImporter.getActiveJob();
     updateImportStatus();
     showToast(error.message || 'Could not import this dataset.', true);
   }
@@ -198,11 +190,11 @@ function updateImportStatus() {
     <div class="import-status">
       <span>Preparing ${esc(importJob.fileName)} · ${importJob.done}/${importJob.total} prompts analyzed</span>
       <span class="mini-progress" aria-label="${percent}% complete"><span style="width:${percent}%"></span></span>
-      <button class="btn btn-sm btn-ghost" id="btn-cancel-import">Cancel</button>
+      <button class="btn btn-sm btn-ghost" id="btn-cancel-import" ${importJob.cancelled ? 'disabled' : ''}>${importJob.cancelled ? 'Stopping…' : 'Cancel'}</button>
     </div>
   `;
   slot.querySelector('#btn-cancel-import')?.addEventListener('click', () => {
-    importJob.cancelled = true;
+    datasetImporter.cancel(importJob);
     updateImportStatus();
   });
 }

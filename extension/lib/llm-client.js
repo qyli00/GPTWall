@@ -1,100 +1,99 @@
 /**
- * GPTWall LLM Client
- * Generic client for any OpenAI-compatible API — works with:
- *   - Ollama (http://localhost:11434/v1)
- *   - LM Studio (http://localhost:1234/v1)
- *   - vLLM, LocalAI, text-generation-webui
- *   - OpenAI API
- *   - Any server exposing /v1/chat/completions
+ * OpenAI-compatible model client.
  *
- * All requests are cancellable via AbortController.
+ * Every network request is delegated to the extension service worker. This
+ * keeps calls out of chat-site content-script realms and gives host permission,
+ * cancellation, and error handling one authoritative boundary.
  */
 
-const activeControllers = new Set();
+const activeRequestIds = new Set();
+let requestSequence = 0;
 
-/**
- * Send a chat completion request.
- * @param {object} settings - { serverUrl, model, apiKey }
- * @param {string} prompt - The user prompt
- * @param {object} options - Additional params (temperature, etc.)
- * @returns {Promise<string>} The response text
- */
 export async function chatCompletion(settings, prompt, options = {}) {
   const { serverUrl, model, apiKey } = settings;
-
+  const { timeoutMs = 120000, ...completionOptions } = options;
   if (!serverUrl) throw new Error('LLM server URL not configured.');
 
-  const controller = new AbortController();
-  activeControllers.add(controller);
-
-  const url = normalizeUrl(serverUrl) + '/chat/completions';
-
-  const body = {
-    model: model || 'default',
-    messages: [{ role: 'user', content: prompt }],
-    temperature: 0.0,
-    ...options,
-  };
-
   const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const response = await brokerRequest({
+    url: `${normalizeUrl(serverUrl)}/chat/completions`,
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: model || 'default',
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0,
+      ...completionOptions,
+    }),
+    timeoutMs,
+  });
 
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`LLM server error ${response.status}: ${text.slice(0, 200)}`);
-    }
-
-    const data = await response.json();
-    return data.choices[0].message.content.trim();
-  } finally {
-    activeControllers.delete(controller);
-  }
+  if (!response.ok) throw modelRequestError(response);
+  const content = response.data?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string') throw new Error('The model server returned an invalid completion response.');
+  return content.trim();
 }
 
-/**
- * Test connection to the LLM server.
- * @returns {Promise<{ok: boolean, models?: string[], error?: string}>}
- */
 export async function testConnection(settings) {
   const { serverUrl, apiKey } = settings;
-
   try {
-    const url = normalizeUrl(serverUrl) + '/models';
+    if (!serverUrl) throw new Error('LLM server URL not configured.');
     const headers = { 'Content-Type': 'application/json' };
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw new Error(`Status ${response.status}`);
-
-    const data = await response.json();
-    const models = (data.data || []).map(m => m.id);
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const response = await brokerRequest({
+      url: `${normalizeUrl(serverUrl)}/models`,
+      method: 'GET',
+      headers,
+      timeoutMs: 7000,
+    });
+    if (!response.ok) throw modelRequestError(response);
+    const models = Array.isArray(response.data?.data)
+      ? response.data.data.map(item => item?.id).filter(Boolean)
+      : [];
     return { ok: true, models };
-  } catch (e) {
-    return { ok: false, error: e.message };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
   }
 }
 
-/** Cancel all in-flight requests. */
 export function cancelAll() {
-  for (const controller of activeControllers) {
-    controller.abort();
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    activeRequestIds.clear();
+    return;
   }
-  activeControllers.clear();
+  for (const requestId of activeRequestIds) {
+    chrome.runtime.sendMessage({ type: 'gptwall:external-cancel', requestId }).catch(() => {});
+  }
+  activeRequestIds.clear();
 }
 
-/** Normalize server URL to end with /v1 (no trailing slash). */
-function normalizeUrl(url) {
-  url = url.replace(/\/+$/, '');
-  if (!url.endsWith('/v1')) {
-    url += url.endsWith('/') ? 'v1' : '/v1';
+async function brokerRequest(request) {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    throw new Error('The extension network broker is unavailable.');
   }
-  return url;
+  const uniquePart = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${requestSequence += 1}`;
+  const requestId = `external-${uniquePart}`;
+  activeRequestIds.add(requestId);
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'gptwall:external-request',
+      requestId,
+      request,
+    });
+    if (!response) throw new Error('The extension network broker returned no response.');
+    return response;
+  } finally {
+    activeRequestIds.delete(requestId);
+  }
+}
+
+function modelRequestError(response) {
+  const detail = response.error || response.data?.error?.message || response.text || response.statusText;
+  return new Error(`LLM server error${response.status ? ` ${response.status}` : ''}: ${detail || 'Unknown error'}`);
+}
+
+function normalizeUrl(value) {
+  const url = String(value || '').replace(/\/+$/, '');
+  return url.endsWith('/v1') ? url : `${url}/v1`;
 }
