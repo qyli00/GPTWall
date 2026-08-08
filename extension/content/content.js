@@ -20,6 +20,7 @@
   let siteConfig = null;
   let policies = [];
   let customTemplates = [];
+  let templateOverrides = {};
   let enabled = true;
   let inputElement = null;
   let responseObserver = null;
@@ -64,9 +65,12 @@
     console.log(`[GPTWall] Activated on ${siteConfig.name}`);
 
     // Load policies, templates, and enabled state from storage
-    chrome.storage.local.get(['records', 'gptwall_enabled', 'customTemplates', 'toolbarMinimized', 'toolbarPosition', 'backend', 'gptwall_always_allow'], (result) => {
+    chrome.storage.local.get(['records', 'gptwall_enabled', 'customTemplates', 'templateOverrides', 'toolbarMinimized', 'toolbarPosition', 'backend', 'gptwall_always_allow'], (result) => {
       policies = result.records || [];
       customTemplates = result.customTemplates || [];
+      templateOverrides = result.templateOverrides && typeof result.templateOverrides === 'object'
+        ? result.templateOverrides
+        : {};
       enabled = result.gptwall_enabled !== false;
       toolbarMinimized = result.toolbarMinimized === true;
       toolbarPosition = result.toolbarPosition || null;
@@ -82,6 +86,7 @@
         scheduleLiveLint();
       }
       if (changes.customTemplates) customTemplates = changes.customTemplates.newValue || [];
+      if (changes.templateOverrides) templateOverrides = changes.templateOverrides.newValue || {};
       if (changes.gptwall_enabled) {
         enabled = changes.gptwall_enabled.newValue !== false;
         if (enabled) scheduleLiveLint();
@@ -277,7 +282,7 @@
     // Step 1: Expand %command templates
     const tpl = window.__gptwall_templates;
     if (tpl && text.trim().startsWith('%')) {
-      const result = tpl.expandTemplate(text, customTemplates);
+      const result = tpl.expandTemplate(text, customTemplates, templateOverrides);
       if (result.matched) {
         if (result.valid === false) {
           showNotification(result.error || 'Complete the template fields before sending.');
@@ -382,7 +387,7 @@
       return;
     }
 
-    const suggestions = tpl.getCommandSuggestions(firstLine, customTemplates);
+    const suggestions = tpl.getCommandSuggestions(firstLine, customTemplates, templateOverrides);
     if (suggestions.length === 0) { hideAutocomplete(); return; }
 
     showAutocomplete(suggestions);

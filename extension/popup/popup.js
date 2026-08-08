@@ -9,6 +9,8 @@ import {
 import {
   countTemplateEntries,
   renderTemplateCatalog,
+  resetBuiltinTemplateOverride,
+  updateBuiltinTemplateOverride,
   updateCustomTemplate,
   validateCustomTemplate,
 } from './template-view.js';
@@ -45,9 +47,10 @@ document.addEventListener('DOMContentLoaded', () => {
     policyTabCount: document.getElementById('policy-tab-count'),
   };
   let customTemplates = [];
+  let templateOverrides = {};
   let records = [];
   let policyFilter = 'all';
-  let editingTemplateIndex = null;
+  let editingTemplateKey = null;
   let editingPolicyIndex = null;
   const builtinTemplates = Array.isArray(window.__gptwall_templates?.BUILTIN_TEMPLATES)
     ? window.__gptwall_templates.BUILTIN_TEMPLATES
@@ -55,7 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   chrome.storage.local.get([
     'backend', 'serverUrl', 'model', 'apiKey', 'gptwall_enabled',
-    'webllmModel', 'webllmConsent', 'webllmPreparedAt', 'customTemplates', 'records',
+    'webllmModel', 'webllmConsent', 'webllmPreparedAt', 'customTemplates', 'templateOverrides', 'records',
   ], result => {
     const backend = result.backend || 'ner';
     elements.radios.forEach(radio => { radio.checked = radio.value === backend; });
@@ -68,6 +71,9 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.webllmModel.value = result.webllmModel || WebLLM.DEFAULT_WEBLLM_MODEL;
     elements.autoprotect.checked = result.gptwall_enabled !== false;
     customTemplates = Array.isArray(result.customTemplates) ? result.customTemplates : [];
+    templateOverrides = result.templateOverrides && typeof result.templateOverrides === 'object'
+      ? result.templateOverrides
+      : {};
     records = Array.isArray(result.records) ? result.records : [];
     toggleSettings(backend);
     updateIndicator(backend, result);
@@ -107,8 +113,18 @@ document.addEventListener('DOMContentLoaded', () => {
   chrome.storage.onChanged.addListener(changes => {
     if (changes.customTemplates) {
       customTemplates = Array.isArray(changes.customTemplates.newValue) ? changes.customTemplates.newValue : [];
-      if (editingTemplateIndex !== null) {
-        editingTemplateIndex = null;
+      if (editingTemplateKey !== null) {
+        editingTemplateKey = null;
+        setStatus(elements.templateStatus, 'Templates changed in another view; reopen the template to edit the latest version.', 'error');
+      }
+      renderTemplates();
+    }
+    if (changes.templateOverrides) {
+      templateOverrides = changes.templateOverrides.newValue && typeof changes.templateOverrides.newValue === 'object'
+        ? changes.templateOverrides.newValue
+        : {};
+      if (editingTemplateKey !== null) {
+        editingTemplateKey = null;
         setStatus(elements.templateStatus, 'Templates changed in another view; reopen the template to edit the latest version.', 'error');
       }
       renderTemplates();
@@ -269,7 +285,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderTemplates() {
-    elements.templateList.innerHTML = renderTemplateCatalog(builtinTemplates, customTemplates, editingTemplateIndex);
+    elements.templateList.innerHTML = renderTemplateCatalog(
+      builtinTemplates,
+      customTemplates,
+      editingTemplateKey,
+      templateOverrides,
+    );
     elements.templateCount.textContent = String(countTemplateEntries(builtinTemplates, customTemplates));
     elements.templateList.querySelectorAll('.template-entry').forEach(entry => {
       entry.addEventListener('toggle', () => {
@@ -282,7 +303,7 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.templateList.querySelectorAll('[data-template-delete]').forEach(button => {
       button.addEventListener('click', async () => {
         customTemplates.splice(Number(button.dataset.templateDelete), 1);
-        editingTemplateIndex = null;
+        editingTemplateKey = null;
         await chrome.storage.local.set({ customTemplates });
         renderTemplates();
         setStatus(elements.templateStatus, 'Template deleted', 'success');
@@ -290,27 +311,49 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     elements.templateList.querySelectorAll('[data-template-edit]').forEach(button => {
       button.addEventListener('click', () => {
-        editingTemplateIndex = Number(button.dataset.templateEdit);
+        editingTemplateKey = button.dataset.templateEdit;
         renderTemplates();
         elements.templateList.querySelector('[data-template-edit-form] input[name="name"]')?.focus();
       });
     });
+    elements.templateList.querySelectorAll('[data-template-reset]').forEach(button => {
+      button.addEventListener('click', async () => {
+        templateOverrides = resetBuiltinTemplateOverride(templateOverrides, button.dataset.templateReset);
+        editingTemplateKey = null;
+        await chrome.storage.local.set({ templateOverrides });
+        renderTemplates();
+        setStatus(elements.templateStatus, `%${button.dataset.templateReset} reset to its default prompt`, 'success');
+      });
+    });
     elements.templateList.querySelector('[data-template-edit-cancel]')?.addEventListener('click', () => {
-      editingTemplateIndex = null;
+      editingTemplateKey = null;
       renderTemplates();
       setStatus(elements.templateStatus, 'Template changes discarded', '');
     });
     elements.templateList.querySelector('[data-template-edit-form]')?.addEventListener('submit', async event => {
       event.preventDefault();
-      const index = Number(event.currentTarget.dataset.templateEditForm);
+      const editKey = event.currentTarget.dataset.templateEditForm;
       const draft = Object.fromEntries(new FormData(event.currentTarget).entries());
-      const result = updateCustomTemplate(customTemplates, index, draft, builtinTemplates);
+      const builtinName = editKey.startsWith('builtin:') ? editKey.slice('builtin:'.length) : '';
+      const result = builtinName
+        ? updateBuiltinTemplateOverride(templateOverrides, builtinName, draft, builtinTemplates)
+        : updateCustomTemplate(
+            customTemplates,
+            Number(editKey.slice('custom:'.length)),
+            draft,
+            builtinTemplates,
+          );
       if (!result.valid) return setStatus(elements.templateStatus, result.error, 'error');
-      customTemplates = result.templates;
-      editingTemplateIndex = null;
-      await chrome.storage.local.set({ customTemplates });
+      editingTemplateKey = null;
+      if (builtinName) {
+        templateOverrides = result.overrides;
+        await chrome.storage.local.set({ templateOverrides });
+      } else {
+        customTemplates = result.templates;
+        await chrome.storage.local.set({ customTemplates });
+      }
       renderTemplates();
-      setStatus(elements.templateStatus, `Updated %${result.template.name}`, 'success');
+      setStatus(elements.templateStatus, `Updated %${builtinName || result.template.name}`, 'success');
     });
   }
 
@@ -382,7 +425,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }, builtinTemplates, customTemplates);
     if (!validation.valid) return setStatus(elements.templateStatus, validation.error, 'error');
 
-    editingTemplateIndex = null;
+    editingTemplateKey = null;
     customTemplates = [...customTemplates, validation.template];
     await chrome.storage.local.set({ customTemplates });
     renderTemplates();

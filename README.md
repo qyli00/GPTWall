@@ -76,7 +76,7 @@ For established reversible decisions, GPTWall applies the existing mapping and s
 
 Type `%` in a supported chat input to browse commands. Template expansion happens before privacy-policy processing, so sensitive information introduced through a template is still reviewed.
 
-The popup lists every built-in and custom template separately. Select an entry to inspect its usage, fields, and complete prompt before using it. Custom templates can be edited in place; built-ins remain read-only so their documented commands stay predictable.
+The popup lists every built-in and custom template separately. Expand an entry to inspect its usage, fields, and complete prompt or edit it in place. Built-in command names and fields stay fixed so their typing syntax remains predictable, while their display labels and full prompts can be customized and reset to defaults.
 
 The popup is organized into **Settings**, **Templates**, and **Policies** views. The Policies view lists all authored rules, provides an active-only filter, shows rule details, and can activate, pause, or edit a policy without opening the dashboard. Its inline editor covers protected types and exact values, exclusions, contexts, transformation settings, and rationale.
 

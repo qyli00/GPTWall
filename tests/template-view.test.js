@@ -7,6 +7,8 @@ import {
   countTemplateEntries,
   getTemplateUsage,
   renderTemplateCatalog,
+  resetBuiltinTemplateOverride,
+  updateBuiltinTemplateOverride,
   updateCustomTemplate,
   validateCustomTemplate,
 } from '../extension/popup/template-view.js';
@@ -25,6 +27,7 @@ test('renders every built-in as its own expandable catalog entry', () => {
   assert.match(html, /%rewrite &lt;text&gt; or %rewrite \[Requirement\]/);
   assert.match(html, /Full prompt/);
   assert.match(html, /Rewrite the following text while preserving its meaning/);
+  assert.match(html, /data-template-edit="builtin:rewrite"/);
 });
 
 test('loads the shared built-in catalog before the popup module', () => {
@@ -45,8 +48,35 @@ test('custom entries expose their complete escaped prompt and a scoped delete ac
   assert.match(html, /&lt;script&gt;\{Text\}&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /data-template-delete="1"/);
-  assert.match(html, /data-template-edit="1"/);
+  assert.match(html, /data-template-edit="custom:1"/);
   assert.equal(countTemplateEntries([], customs), 1);
+});
+
+test('edits and resets built-in prompt overrides without changing command syntax', () => {
+  const result = updateBuiltinTemplateOverride({}, 'rewrite', {
+    name: 'ignored-name',
+    fields: 'ignored-field',
+    label: 'Rewrite my way',
+    template: 'Apply {Requirement} to this text:\n\n{Text}',
+  }, builtins);
+
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.override, {
+    label: 'Rewrite my way',
+    template: 'Apply {Requirement} to this text:\n\n{Text}',
+  });
+  const html = renderTemplateCatalog(builtins, [], 'builtin:rewrite', result.overrides);
+  assert.match(html, /data-template-edit-form="builtin:rewrite"/);
+  assert.match(html, /Edit built-in template/);
+  assert.match(html, /value="rewrite"[^>]+readonly/);
+  assert.match(html, /Customized/);
+  assert.deepEqual(resetBuiltinTemplateOverride(result.overrides, 'rewrite'), {});
+
+  const invalid = updateBuiltinTemplateOverride({}, 'rewrite', {
+    template: 'Missing the text placeholder: {Requirement}',
+  }, builtins);
+  assert.equal(invalid.valid, false);
+  assert.match(invalid.error, /\{Text\}/);
 });
 
 test('renders a selected custom template as an in-place editor', () => {
@@ -58,7 +88,7 @@ test('renders a selected custom template as an in-place editor', () => {
   }];
   const html = renderTemplateCatalog(builtins, customs, 0);
 
-  assert.match(html, /data-template-edit-form="0"/);
+  assert.match(html, /data-template-edit-form="custom:0"/);
   assert.match(html, /name="fields" value="Text"/);
   assert.match(html, /Review this: \{Text\}/);
   assert.match(html, /Save changes/);

@@ -98,9 +98,10 @@ const BUILTIN_TEMPLATES = [
  * Check if text starts with a slash command and expand it.
  * @param {string} text - Raw user input
  * @param {Array} customTemplates - User-defined templates from storage
+ * @param {Object} templateOverrides - Validated prompt/label overrides for built-ins
  * @returns {{ expanded: string, matched: boolean, commandName: string }}
  */
-function expandTemplate(text, customTemplates) {
+function expandTemplate(text, customTemplates, templateOverrides = {}) {
   const trimmed = text.trim();
   if (!trimmed.startsWith('%')) return { expanded: text, matched: false, valid: false, commandName: '' };
 
@@ -115,7 +116,7 @@ function expandTemplate(text, customTemplates) {
   const body = trimmed.substring(endIdx).trim();
 
   // Find matching template
-  const allTemplates = [...BUILTIN_TEMPLATES, ...normalizeCustomTemplates(customTemplates)];
+  const allTemplates = [...applyBuiltinOverrides(templateOverrides), ...normalizeCustomTemplates(customTemplates)];
   const template = allTemplates.find(t => t.name.toLowerCase() === commandName);
 
   if (!template) return { expanded: text, matched: false, valid: false, commandName };
@@ -225,13 +226,14 @@ function parseFields(body, template) {
  * Get autocomplete suggestions for a partial command.
  * @param {string} partial - Text starting with /
  * @param {Array} customTemplates
+ * @param {Object} templateOverrides
  * @returns {Array<{name, label, fields}>}
  */
-function getCommandSuggestions(partial, customTemplates) {
+function getCommandSuggestions(partial, customTemplates, templateOverrides = {}) {
   if (!partial.startsWith('%')) return [];
 
   const query = partial.substring(1).toLowerCase();
-  const allTemplates = [...BUILTIN_TEMPLATES, ...normalizeCustomTemplates(customTemplates)];
+  const allTemplates = [...applyBuiltinOverrides(templateOverrides), ...normalizeCustomTemplates(customTemplates)];
 
   if (!query) return allTemplates;
 
@@ -290,6 +292,20 @@ function normalizeCustomTemplates(templates) {
     });
   }
   return normalized;
+}
+
+function applyBuiltinOverrides(overrides) {
+  const source = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
+  return BUILTIN_TEMPLATES.map(template => {
+    const override = source[template.name];
+    if (!override || typeof override !== 'object') return template;
+    const label = typeof override.label === 'string' && override.label.trim()
+      ? override.label.trim()
+      : template.label;
+    const prompt = typeof override.template === 'string' ? override.template.trim() : '';
+    if (!prompt || template.fields.some(field => !prompt.includes(`{${field}}`))) return template;
+    return { ...template, label, template: prompt };
+  });
 }
 
 function escapeRegex(value) {

@@ -1,11 +1,17 @@
 /** Pure template-catalog rendering for the popup. */
 
-export function renderTemplateCatalog(builtinTemplates = [], customTemplates = [], editingIndex = null) {
-  const builtins = normalizeTemplates(builtinTemplates, 'Built-in');
+export function renderTemplateCatalog(
+  builtinTemplates = [],
+  customTemplates = [],
+  editingKey = null,
+  templateOverrides = {},
+) {
+  const builtins = normalizeBuiltinTemplates(builtinTemplates, templateOverrides);
   const customs = normalizeTemplates(customTemplates, 'Custom');
+  const selectedKey = normalizeEditingKey(editingKey);
   return [
-    renderGroup('Built-in templates', builtins),
-    customs.length ? renderGroup('Your templates', customs, true, editingIndex) : '',
+    renderGroup('Built-in templates', builtins, 'builtin', selectedKey),
+    customs.length ? renderGroup('Your templates', customs, 'custom', selectedKey) : '',
   ].join('');
 }
 
@@ -71,23 +77,53 @@ export function updateCustomTemplate(customTemplates = [], storageIndex, draft, 
   };
 }
 
-function renderGroup(title, templates, custom = false, editingIndex = null) {
+export function updateBuiltinTemplateOverride(overrides = {}, name, draft, builtinTemplates = []) {
+  const source = normalizeOverrideMap(overrides);
+  const builtin = normalizeTemplates(builtinTemplates, 'Built-in')
+    .find(template => template.name.toLowerCase() === String(name || '').toLowerCase());
+  if (!builtin) return { valid: false, error: 'This built-in template no longer exists.', overrides: source };
+
+  const label = String(draft?.label || '').trim() || builtin.label;
+  const template = String(draft?.template || '').trim();
+  if (!template) return { valid: false, error: 'Add the full prompt template.', overrides: source };
+  const missingPlaceholder = builtin.fields.find(field => !template.includes(`{${field}}`));
+  if (missingPlaceholder) {
+    return { valid: false, error: `Template is missing {${missingPlaceholder}}.`, overrides: source };
+  }
+
+  const override = { label, template };
+  return {
+    valid: true,
+    error: '',
+    override,
+    overrides: { ...source, [builtin.name]: override },
+  };
+}
+
+export function resetBuiltinTemplateOverride(overrides = {}, name) {
+  const next = { ...normalizeOverrideMap(overrides) };
+  delete next[String(name || '')];
+  return next;
+}
+
+function renderGroup(title, templates, source, editingKey = null) {
   if (!templates.length) return '';
   return `
     <section class="template-group" aria-label="${escapeAttr(title)}">
       <div class="template-group-heading"><span>${escapeHtml(title)}</span><span>${templates.length}</span></div>
-      ${templates.map(template => renderEntry(
-        template,
-        custom ? template.storageIndex : null,
-        custom && template.storageIndex === editingIndex,
-      )).join('')}
+      ${templates.map(template => {
+        const entryKey = source === 'builtin' ? `builtin:${template.name}` : `custom:${template.storageIndex}`;
+        return renderEntry(template, entryKey, entryKey === editingKey);
+      }).join('')}
     </section>
   `;
 }
 
-function renderEntry(template, customIndex, editing = false) {
+function renderEntry(template, editKey, editing = false) {
   const usage = getTemplateUsage(template);
   const fields = template.fields.length ? template.fields : ['input'];
+  const builtin = editKey.startsWith('builtin:');
+  const customIndex = builtin ? null : Number(editKey.slice('custom:'.length));
   return `
     <details class="template-entry${editing ? ' is-editing' : ''}" data-template-name="${escapeAttr(template.name)}"${editing ? ' open' : ''}>
       <summary class="template-entry-summary">
@@ -100,30 +136,35 @@ function renderEntry(template, customIndex, editing = false) {
       <div class="template-entry-details">
         <div class="template-entry-meta">
           <span>${escapeHtml(template.source)}</span>
+          ${template.overridden ? '<span class="is-customized">Customized</span>' : ''}
           ${fields.map(field => `<span>${escapeHtml(field)}</span>`).join('')}
         </div>
-        <div class="template-prompt-preview">
-          <span>Full prompt</span>
-          <pre>${escapeHtml(template.template)}</pre>
-        </div>
-        ${customIndex == null ? '' : editing
-          ? renderTemplateEditor(template, customIndex)
+        ${editing
+          ? renderTemplateEditor(template, editKey, builtin)
           : `<div class="inline-entry-actions">
-              <button class="inline-action" type="button" data-template-edit="${customIndex}">Edit template</button>
-              <button class="inline-action is-danger" type="button" data-template-delete="${customIndex}" aria-label="Delete ${escapeAttr(template.name)} template">Delete</button>
+              <button class="inline-action" type="button" data-template-edit="${escapeAttr(editKey)}">Edit template</button>
+              ${builtin
+                ? template.overridden
+                  ? `<button class="inline-action is-danger" type="button" data-template-reset="${escapeAttr(template.name)}">Reset to default</button>`
+                  : ''
+                : `<button class="inline-action is-danger" type="button" data-template-delete="${customIndex}" aria-label="Delete ${escapeAttr(template.name)} template">Delete</button>`}
+            </div>
+            <div class="template-prompt-preview">
+              <span>Full prompt</span>
+              <pre>${escapeHtml(template.template)}</pre>
             </div>`}
       </div>
     </details>
   `;
 }
 
-function renderTemplateEditor(template, customIndex) {
+function renderTemplateEditor(template, editKey, builtin) {
   return `
-    <form class="inline-editor template-inline-editor" data-template-edit-form="${customIndex}">
-      <div class="inline-editor-heading"><strong>Edit custom template</strong><span>Changes apply to the next command.</span></div>
-      <label>Command<input name="name" value="${escapeAttr(template.name)}" autocomplete="off" required></label>
+    <form class="inline-editor template-inline-editor" data-template-edit-form="${escapeAttr(editKey)}">
+      <div class="inline-editor-heading"><strong>Edit ${builtin ? 'built-in' : 'custom'} template</strong><span>Changes apply to the next command.</span></div>
+      <label>Command<input name="name" value="${escapeAttr(template.name)}" autocomplete="off" ${builtin ? 'readonly' : 'required'}></label>
       <label>Display name<input name="label" value="${escapeAttr(template.label)}" autocomplete="off"></label>
-      <label>Fields<input name="fields" value="${escapeAttr(template.fields.join(', '))}" autocomplete="off" required><small>Comma-separated; every field needs a matching {placeholder}.</small></label>
+      <label>Fields<input name="fields" value="${escapeAttr(template.fields.join(', '))}" autocomplete="off" ${builtin ? 'readonly' : 'required'}><small>${builtin ? 'Built-in command fields stay fixed so its typing syntax remains compatible.' : 'Comma-separated; every field needs a matching {placeholder}.'}</small></label>
       <label>Full prompt<textarea name="template" rows="5" required>${escapeHtml(template.template)}</textarea></label>
       <div class="inline-editor-actions">
         <button class="btn btn-primary btn-sm" type="submit">Save changes</button>
@@ -131,6 +172,24 @@ function renderTemplateEditor(template, customIndex) {
       </div>
     </form>
   `;
+}
+
+function normalizeBuiltinTemplates(templates, overrides) {
+  const source = normalizeOverrideMap(overrides);
+  return normalizeTemplates(templates, 'Built-in').map(template => {
+    const override = source[template.name];
+    if (!override || typeof override !== 'object') return { ...template, overridden: false };
+    const prompt = typeof override.template === 'string' ? override.template.trim() : '';
+    if (!prompt || template.fields.some(field => !prompt.includes(`{${field}}`))) {
+      return { ...template, overridden: false };
+    }
+    return {
+      ...template,
+      label: typeof override.label === 'string' && override.label.trim() ? override.label.trim() : template.label,
+      template: prompt,
+      overridden: true,
+    };
+  });
 }
 
 function normalizeTemplates(templates, source) {
@@ -153,6 +212,15 @@ function normalizeTemplates(templates, source) {
 function normalizeDraftFields(fields) {
   const values = Array.isArray(fields) ? fields : String(fields || '').split(',');
   return values.map(field => String(field).trim()).filter(Boolean);
+}
+
+function normalizeOverrideMap(overrides) {
+  return overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? { ...overrides } : {};
+}
+
+function normalizeEditingKey(value) {
+  if (Number.isInteger(value)) return `custom:${value}`;
+  return typeof value === 'string' ? value : null;
 }
 
 function escapeHtml(value) {

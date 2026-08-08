@@ -565,6 +565,7 @@ body {
   font-weight: 650;
 }
 .template-entry-meta span:first-child { background: #eff6ff; color: #2563eb; }
+.template-entry-meta .is-customized { background: #fef3c7; color: #a16207; }
 .template-prompt-preview > span {
   display: block;
   margin-bottom: 5px;
@@ -608,6 +609,7 @@ body {
   gap: 12px;
   margin-top: 9px;
 }
+.inline-entry-actions + .template-prompt-preview { margin-top: 8px; }
 .inline-action {
   padding: 5px 0;
   border: 0;
@@ -670,6 +672,7 @@ body {
   border-color: #3b82f6;
   box-shadow: 0 0 0 2px #dbeafe;
 }
+.inline-editor input[readonly] { color: #64748b; background: #f1f5f9; cursor: not-allowed; }
 .inline-editor label small { color: #94a3b8; font-size: 8px; font-weight: 500; line-height: 1.4; }
 .inline-editor-split { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .inline-editor-actions { display: flex; gap: 7px; padding-top: 2px; }

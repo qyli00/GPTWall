@@ -74,3 +74,30 @@ test('malformed or built-in-shadowing custom templates are ignored safely', () =
   assert.match(custom.expanded, /Review this: Hello/);
   assert.deepEqual([...suggestions].map(item => item.name), ['review']);
 });
+
+test('validated built-in overrides change expansion and autocomplete labels', () => {
+  const overrides = {
+    rewrite: {
+      label: 'Rewrite my way',
+      template: 'Apply this rule: {Requirement}\n\nReworked input: {Text}',
+    },
+  };
+  const result = templates.expandTemplate('%rewrite Keep this short.', [], overrides);
+  const suggestion = templates.getCommandSuggestions('%rew', [], overrides)[0];
+
+  assert.equal(result.valid, true);
+  assert.match(result.expanded, /Apply this rule: natural, concise, and clear/);
+  assert.match(result.expanded, /Reworked input: Keep this short\./);
+  assert.equal(suggestion.label, 'Rewrite my way');
+  assert.deepEqual([...suggestion.fields], ['Requirement', 'Text']);
+});
+
+test('malformed built-in overrides fall back to the source template', () => {
+  const result = templates.expandTemplate('%rewrite Keep this short.', [], {
+    rewrite: { label: 'Broken', template: 'No placeholders here' },
+  });
+
+  assert.equal(result.valid, true);
+  assert.match(result.expanded, /preserving its meaning/);
+  assert.doesNotMatch(result.expanded, /No placeholders here/);
+});
