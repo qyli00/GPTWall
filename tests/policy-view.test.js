@@ -6,6 +6,7 @@ import {
   getPolicyStats,
   renderPolicyCatalog,
   updatePolicyActivation,
+  updatePolicyDefinition,
 } from '../extension/popup/policy-view.js';
 
 const popupHtml = await readFile(new URL('../extension/popup/popup.html', import.meta.url), 'utf8');
@@ -76,4 +77,72 @@ test('activation controls update only the selected stored policy', () => {
   assert.equal(updated[1].done, true);
   assert.equal(policies[1].done, false);
   assert.deepEqual(getPolicyStats(updated), { total: 2, active: 2 });
+});
+
+test('renders a selected policy as an in-place scope and method editor', () => {
+  const html = renderPolicyCatalog(policies, 'all', 1);
+
+  assert.match(html, /data-policy-edit-form="1"/);
+  assert.match(html, /name="exactValues"/);
+  assert.match(html, /Project Finch/);
+  assert.match(html, /Exceptions and advanced scope/);
+  assert.match(html, /Save changes/);
+});
+
+test('policy edits preserve identity, activation, examples, and unknown fields', () => {
+  const records = [{
+    ...policies[0],
+    fields: [
+      ...policies[0].fields,
+      { type: 'future_scope', data: [{ val: 'preserve me' }] },
+    ],
+  }, policies[1]];
+  const result = updatePolicyDefinition(records, 0, {
+    positiveTypes: 'email, person, EMAIL',
+    negativeTypes: 'public_person',
+    exactValues: 'Project Finch\nAlice Chen',
+    allowedValues: 'public@example.com',
+    method: 'replace',
+    param: 'Private contact',
+    contexts: 'work, support',
+    note: 'Updated rationale',
+  });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.record.id, records[0].id);
+  assert.equal(result.record.done, true);
+  assert.equal(result.record.examples, records[0].examples);
+  assert.equal(result.record.method, 'replace');
+  assert.equal(result.record.param, 'Private contact');
+  assert.deepEqual(result.record.context, ['work', 'support']);
+  assert.ok(result.record.fields.some(field => field.type === 'future_scope'));
+  assert.deepEqual(
+    result.record.fields.find(field => field.type === 'type').data,
+    [
+      { label: 'pos', val: 'email' },
+      { label: 'pos', val: 'person' },
+      { label: 'neg', val: 'public_person' },
+    ],
+  );
+  assert.equal(result.records[1], records[1]);
+  assert.equal(records[0].method, 'mask');
+});
+
+test('policy editor rejects empty targets and unsafe transformation parameters', () => {
+  const noTargets = updatePolicyDefinition(policies, 0, { method: 'mask' });
+  const longMask = updatePolicyDefinition(policies, 0, { method: 'mask', positiveTypes: 'email', param: 'MASK' });
+  const badNoise = updatePolicyDefinition(policies, 0, { method: 'noisify', positiveTypes: 'money', param: '150' });
+  const conflictingValue = updatePolicyDefinition(policies, 0, {
+    method: 'anonymize', exactValues: 'Alice Chen', allowedValues: 'alice chen',
+  });
+  const conflictingType = updatePolicyDefinition(policies, 0, {
+    method: 'anonymize', positiveTypes: 'email', negativeTypes: 'EMAIL',
+  });
+
+  assert.equal(noTargets.valid, false);
+  assert.match(noTargets.error, /at least one/);
+  assert.match(longMask.error, /two mask/);
+  assert.match(badNoise.error, /between 1 and 100/);
+  assert.match(conflictingValue.error, /both protected and always allowed/);
+  assert.match(conflictingType.error, /both protected and excluded/);
 });

@@ -7,6 +7,8 @@ import {
   countTemplateEntries,
   getTemplateUsage,
   renderTemplateCatalog,
+  updateCustomTemplate,
+  validateCustomTemplate,
 } from '../extension/popup/template-view.js';
 
 const source = await readFile(new URL('../extension/content/templates.js', import.meta.url), 'utf8');
@@ -43,7 +45,52 @@ test('custom entries expose their complete escaped prompt and a scoped delete ac
   assert.match(html, /&lt;script&gt;\{Text\}&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /data-template-delete="1"/);
+  assert.match(html, /data-template-edit="1"/);
   assert.equal(countTemplateEntries([], customs), 1);
+});
+
+test('renders a selected custom template as an in-place editor', () => {
+  const customs = [{
+    name: 'review',
+    label: 'Review carefully',
+    fields: ['Text'],
+    template: 'Review this: {Text}',
+  }];
+  const html = renderTemplateCatalog(builtins, customs, 0);
+
+  assert.match(html, /data-template-edit-form="0"/);
+  assert.match(html, /name="fields" value="Text"/);
+  assert.match(html, /Review this: \{Text\}/);
+  assert.match(html, /Save changes/);
+});
+
+test('validates and updates custom templates without mutating the stored list', () => {
+  const customs = [
+    { name: 'review', label: 'Review', fields: ['Text'], template: 'Review: {Text}' },
+    { name: 'outline', label: 'Outline', fields: ['input'], template: 'Outline: {input}' },
+  ];
+  const result = updateCustomTemplate(customs, 0, {
+    name: 'critique',
+    label: 'Critique draft',
+    fields: 'Requirement, Text',
+    template: 'Critique {Text}. Follow: {Requirement}',
+  }, builtins);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.templates[0].name, 'critique');
+  assert.deepEqual(result.templates[0].fields, ['Requirement', 'Text']);
+  assert.equal(result.templates[1], customs[1]);
+  assert.equal(customs[0].name, 'review');
+
+  assert.match(validateCustomTemplate({
+    name: 'rewrite', fields: 'input', template: '{input}',
+  }, builtins, customs).error, /built-in/);
+  assert.match(validateCustomTemplate({
+    name: 'critique', fields: 'Text, Requirement', template: 'Only {Text}',
+  }, builtins, customs).error, /\{Requirement\}/);
+  assert.match(validateCustomTemplate({
+    name: 'critique', fields: 'Text] [Injected', template: '{Text] [Injected}',
+  }, builtins, customs).error, /must start with a letter/);
 });
 
 test('derives concise usage syntax from template fields', () => {

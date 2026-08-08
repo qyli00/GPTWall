@@ -4,8 +4,14 @@ import {
   getPolicyStats,
   renderPolicyCatalog,
   updatePolicyActivation,
+  updatePolicyDefinition,
 } from './policy-view.js';
-import { countTemplateEntries, renderTemplateCatalog } from './template-view.js';
+import {
+  countTemplateEntries,
+  renderTemplateCatalog,
+  updateCustomTemplate,
+  validateCustomTemplate,
+} from './template-view.js';
 
 document.addEventListener('DOMContentLoaded', () => {
   const elements = {
@@ -41,10 +47,11 @@ document.addEventListener('DOMContentLoaded', () => {
   let customTemplates = [];
   let records = [];
   let policyFilter = 'all';
+  let editingTemplateIndex = null;
+  let editingPolicyIndex = null;
   const builtinTemplates = Array.isArray(window.__gptwall_templates?.BUILTIN_TEMPLATES)
     ? window.__gptwall_templates.BUILTIN_TEMPLATES
     : [];
-  const builtinCommands = new Set(builtinTemplates.map(template => template.name));
 
   chrome.storage.local.get([
     'backend', 'serverUrl', 'model', 'apiKey', 'gptwall_enabled',
@@ -88,6 +95,10 @@ document.addEventListener('DOMContentLoaded', () => {
   setPopupTab('settings');
   document.querySelectorAll('[data-policy-filter]').forEach(button => {
     button.addEventListener('click', () => {
+      if (editingPolicyIndex !== null && button.dataset.policyFilter !== policyFilter) {
+        setStatus(elements.policyStatus, 'Save or cancel the current policy edit before changing filters.', 'error');
+        return;
+      }
       policyFilter = button.dataset.policyFilter;
       renderPolicies();
     });
@@ -96,10 +107,18 @@ document.addEventListener('DOMContentLoaded', () => {
   chrome.storage.onChanged.addListener(changes => {
     if (changes.customTemplates) {
       customTemplates = Array.isArray(changes.customTemplates.newValue) ? changes.customTemplates.newValue : [];
+      if (editingTemplateIndex !== null) {
+        editingTemplateIndex = null;
+        setStatus(elements.templateStatus, 'Templates changed in another view; reopen the template to edit the latest version.', 'error');
+      }
       renderTemplates();
     }
     if (changes.records) {
       records = Array.isArray(changes.records.newValue) ? changes.records.newValue : [];
+      if (editingPolicyIndex !== null) {
+        editingPolicyIndex = null;
+        setStatus(elements.policyStatus, 'Policies changed in another view; reopen the policy to edit the latest version.', 'error');
+      }
       renderPolicies();
     }
   });
@@ -250,7 +269,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderTemplates() {
-    elements.templateList.innerHTML = renderTemplateCatalog(builtinTemplates, customTemplates);
+    elements.templateList.innerHTML = renderTemplateCatalog(builtinTemplates, customTemplates, editingTemplateIndex);
     elements.templateCount.textContent = String(countTemplateEntries(builtinTemplates, customTemplates));
     elements.templateList.querySelectorAll('.template-entry').forEach(entry => {
       entry.addEventListener('toggle', () => {
@@ -263,9 +282,35 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.templateList.querySelectorAll('[data-template-delete]').forEach(button => {
       button.addEventListener('click', async () => {
         customTemplates.splice(Number(button.dataset.templateDelete), 1);
+        editingTemplateIndex = null;
         await chrome.storage.local.set({ customTemplates });
         renderTemplates();
+        setStatus(elements.templateStatus, 'Template deleted', 'success');
       });
+    });
+    elements.templateList.querySelectorAll('[data-template-edit]').forEach(button => {
+      button.addEventListener('click', () => {
+        editingTemplateIndex = Number(button.dataset.templateEdit);
+        renderTemplates();
+        elements.templateList.querySelector('[data-template-edit-form] input[name="name"]')?.focus();
+      });
+    });
+    elements.templateList.querySelector('[data-template-edit-cancel]')?.addEventListener('click', () => {
+      editingTemplateIndex = null;
+      renderTemplates();
+      setStatus(elements.templateStatus, 'Template changes discarded', '');
+    });
+    elements.templateList.querySelector('[data-template-edit-form]')?.addEventListener('submit', async event => {
+      event.preventDefault();
+      const index = Number(event.currentTarget.dataset.templateEditForm);
+      const draft = Object.fromEntries(new FormData(event.currentTarget).entries());
+      const result = updateCustomTemplate(customTemplates, index, draft, builtinTemplates);
+      if (!result.valid) return setStatus(elements.templateStatus, result.error, 'error');
+      customTemplates = result.templates;
+      editingTemplateIndex = null;
+      await chrome.storage.local.set({ customTemplates });
+      renderTemplates();
+      setStatus(elements.templateStatus, `Updated %${result.template.name}`, 'success');
     });
   }
 
@@ -279,7 +324,7 @@ document.addEventListener('DOMContentLoaded', () => {
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-pressed', String(active));
     });
-    elements.policyList.innerHTML = renderPolicyCatalog(records, policyFilter);
+    elements.policyList.innerHTML = renderPolicyCatalog(records, policyFilter, editingPolicyIndex);
     elements.policyList.querySelectorAll('.popup-policy').forEach(entry => {
       entry.addEventListener('toggle', () => {
         if (!entry.open) return;
@@ -298,6 +343,30 @@ document.addEventListener('DOMContentLoaded', () => {
         setStatus(elements.policyStatus, input.checked ? 'Policy activated' : 'Policy paused', 'success');
       });
     });
+    elements.policyList.querySelectorAll('[data-policy-edit]').forEach(button => {
+      button.addEventListener('click', () => {
+        editingPolicyIndex = Number(button.dataset.policyEdit);
+        renderPolicies();
+        elements.policyList.querySelector('[data-policy-edit-form] input[name="positiveTypes"]')?.focus();
+      });
+    });
+    elements.policyList.querySelector('[data-policy-edit-cancel]')?.addEventListener('click', () => {
+      editingPolicyIndex = null;
+      renderPolicies();
+      setStatus(elements.policyStatus, 'Policy changes discarded', '');
+    });
+    elements.policyList.querySelector('[data-policy-edit-form]')?.addEventListener('submit', async event => {
+      event.preventDefault();
+      const index = Number(event.currentTarget.dataset.policyEditForm);
+      const draft = Object.fromEntries(new FormData(event.currentTarget).entries());
+      const result = updatePolicyDefinition(records, index, draft);
+      if (!result.valid) return setStatus(elements.policyStatus, result.error, 'error');
+      records = result.records;
+      editingPolicyIndex = null;
+      await chrome.storage.local.set({ records });
+      renderPolicies();
+      setStatus(elements.policyStatus, 'Policy updated', 'success');
+    });
   }
 
   document.getElementById('btn-add-template').addEventListener('click', async () => {
@@ -305,24 +374,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const labelInput = document.getElementById('tpl-label');
     const fieldsInput = document.getElementById('tpl-fields');
     const templateInput = document.getElementById('tpl-template');
-    const name = nameInput.value.trim().toLowerCase().replace(/\s+/g, '-');
-    const label = labelInput.value.trim() || name;
-    const fields = (fieldsInput.value.trim() || 'input').split(',').map(field => field.trim()).filter(Boolean);
-    const template = templateInput.value.trim();
+    const validation = validateCustomTemplate({
+      name: nameInput.value,
+      label: labelInput.value,
+      fields: fieldsInput.value.trim() || 'input',
+      template: templateInput.value,
+    }, builtinTemplates, customTemplates);
+    if (!validation.valid) return setStatus(elements.templateStatus, validation.error, 'error');
 
-    if (!/^[a-z][a-z0-9-]*$/.test(name)) return setStatus(elements.templateStatus, 'Template command must start with a letter.', 'error');
-    if (!template || new Set(fields.map(field => field.toLowerCase())).size !== fields.length) return setStatus(elements.templateStatus, 'Add a template and unique field names.', 'error');
-    const missingPlaceholder = fields.find(field => !template.includes(`{${field}}`));
-    if (missingPlaceholder) return setStatus(elements.templateStatus, `Template is missing {${missingPlaceholder}}.`, 'error');
-    if (builtinCommands.has(name) || customTemplates.some(item => item.name === name)) {
-      return setStatus(elements.templateStatus, `%${name} already exists.`, 'error');
-    }
-
-    customTemplates.push({ name, label, fields, template });
+    editingTemplateIndex = null;
+    customTemplates = [...customTemplates, validation.template];
     await chrome.storage.local.set({ customTemplates });
     renderTemplates();
     nameInput.value = labelInput.value = fieldsInput.value = templateInput.value = '';
-    setStatus(elements.templateStatus, `Added %${name}`, 'success');
+    setStatus(elements.templateStatus, `Added %${validation.template.name}`, 'success');
   });
 
   async function requestHostPermission(url) {
