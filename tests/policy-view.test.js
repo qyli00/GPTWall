@@ -38,8 +38,10 @@ test('popup layout separates settings, templates, and policies', () => {
   assert.match(popupHtml, /data-popup-tab="settings"/);
   assert.match(popupHtml, /data-popup-tab="templates"/);
   assert.match(popupHtml, /data-popup-tab="policies"/);
+  assert.match(popupHtml, /id="panel-policies"[^>]+aria-labelledby="tab-policies"/);
   assert.match(popupHtml, /data-policy-filter="active"/);
   assert.match(popupHtml, /id="policy-list"/);
+  assert.match(popupHtml, /id="policy-status"[^>]+role="status"/);
 });
 
 test('renders all policies with status, details, and activation controls', () => {
@@ -60,6 +62,11 @@ test('the active filter hides paused policies without changing storage indices',
   assert.equal((html.match(/<details class="popup-policy/g) || []).length, 1);
   assert.match(html, /data-policy-toggle="0"/);
   assert.doesNotMatch(html, /data-policy-toggle="1"/);
+});
+
+test('explains empty policy collections and active-filter results', () => {
+  assert.match(renderPolicyCatalog([], 'all'), /No policies yet/);
+  assert.match(renderPolicyCatalog(policies.map(policy => ({ ...policy, done: false })), 'active'), /No policies are active/);
 });
 
 test('activation controls update only the selected stored policy', () => {

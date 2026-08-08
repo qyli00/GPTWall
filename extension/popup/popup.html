@@ -22,12 +22,12 @@
     </div>
 
     <nav class="popup-tabs" role="tablist" aria-label="GPTWall popup sections">
-      <button class="popup-tab is-active" role="tab" aria-selected="true" aria-controls="panel-settings" data-popup-tab="settings">Settings</button>
-      <button class="popup-tab" role="tab" aria-selected="false" aria-controls="panel-templates" data-popup-tab="templates">Templates</button>
-      <button class="popup-tab" role="tab" aria-selected="false" aria-controls="panel-policies" data-popup-tab="policies">Policies <span id="policy-tab-count">0</span></button>
+      <button id="tab-settings" class="popup-tab is-active" role="tab" aria-selected="true" aria-controls="panel-settings" data-popup-tab="settings">Settings</button>
+      <button id="tab-templates" class="popup-tab" role="tab" aria-selected="false" aria-controls="panel-templates" data-popup-tab="templates">Templates</button>
+      <button id="tab-policies" class="popup-tab" role="tab" aria-selected="false" aria-controls="panel-policies" data-popup-tab="policies">Policies <span id="policy-tab-count">0</span></button>
     </nav>
 
-    <section class="popup-panel" id="panel-settings" role="tabpanel" data-popup-panel="settings">
+    <section class="popup-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" data-popup-panel="settings">
     <!-- Backend Selection -->
     <div class="popup-card">
       <div class="card-label">Backend</div>
@@ -66,7 +66,7 @@
         </select>
       </div>
       <div class="webllm-status" id="webllm-status">
-        <span id="webllm-status-text">Model not loaded</span>
+        <span id="webllm-status-text" role="status" aria-live="polite">Model not loaded</span>
       </div>
       <div class="webllm-progress" id="webllm-progress" style="display:none">
         <div class="progress-bar"><div class="progress-fill" id="webllm-progress-fill"></div></div>
@@ -100,7 +100,7 @@
         <p class="hint-text">Kept only for this browser session; it is not written to disk.</p>
       </div>
       <button id="btn-test" class="btn btn-secondary btn-block">Test Connection</button>
-      <span id="test-status" class="status-msg"></span>
+      <span id="test-status" class="status-msg" role="status" aria-live="polite"></span>
     </div>
 
     <!-- Auto-Protect Toggle -->
@@ -119,11 +119,11 @@
 
       <div class="popup-actions">
         <button id="btn-save" class="btn btn-primary btn-block">Save Settings</button>
-        <span id="save-status" class="status-msg"></span>
+        <span id="save-status" class="status-msg" role="status" aria-live="polite"></span>
       </div>
     </section>
 
-    <section class="popup-panel" id="panel-templates" role="tabpanel" data-popup-panel="templates" hidden>
+    <section class="popup-panel" id="panel-templates" role="tabpanel" aria-labelledby="tab-templates" data-popup-panel="templates" hidden>
     <!-- Prompt Templates -->
     <div class="popup-card">
       <div class="template-card-heading">
@@ -142,13 +142,13 @@
           <input type="text" id="tpl-fields" placeholder="Fields: input (or Requirement, Text)">
           <textarea id="tpl-template" rows="3" placeholder="Template text. Use {input} or {Email} {Draft} for placeholders"></textarea>
           <button id="btn-add-template" class="btn btn-primary btn-block btn-sm">Add Template</button>
-          <span id="template-status" class="status-msg"></span>
+          <span id="template-status" class="status-msg" role="status" aria-live="polite"></span>
         </div>
       </details>
     </div>
     </section>
 
-    <section class="popup-panel" id="panel-policies" role="tabpanel" data-popup-panel="policies" hidden>
+    <section class="popup-panel" id="panel-policies" role="tabpanel" aria-labelledby="tab-policies" data-popup-panel="policies" hidden>
       <div class="popup-card policy-catalog-card">
         <div class="policy-card-heading">
           <div>
@@ -166,7 +166,7 @@
           <button class="policy-filter" data-policy-filter="active" aria-pressed="false">Active</button>
         </div>
         <div id="policy-list" class="policy-list"></div>
-        <span id="policy-status" class="status-msg"></span>
+        <span id="policy-status" class="status-msg" role="status" aria-live="polite"></span>
       </div>
     </section>
 

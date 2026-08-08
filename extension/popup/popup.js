@@ -73,10 +73,14 @@ document.addEventListener('DOMContentLoaded', () => {
   popupTabs.forEach((tab, index) => {
     tab.addEventListener('click', () => setPopupTab(tab.dataset.popupTab));
     tab.addEventListener('keydown', event => {
-      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const direction = event.key === 'ArrowRight' ? 1 : -1;
-      const next = popupTabs[(index + direction + popupTabs.length) % popupTabs.length];
+      const nextIndex = event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? popupTabs.length - 1
+          : (index + (event.key === 'ArrowRight' ? 1 : -1) + popupTabs.length) % popupTabs.length;
+      const next = popupTabs[nextIndex];
       setPopupTab(next.dataset.popupTab);
       next.focus();
     });
