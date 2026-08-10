@@ -28,7 +28,7 @@
   // Bump on every content-script change. Chrome keeps serving the cached file
   // until the extension is reloaded, so this is the only way to tell from the
   // page console whether the code under test is actually the code running.
-  const BUILD = '2026-08-09b';
+  const BUILD = '2026-08-09c';
   let enabled = true;
   let inputElement = null;
   let responseObserver = null;
@@ -224,7 +224,11 @@
       console.warn(
         `[GPTWall] Composer hooked on ${siteConfig.name}, but no send button matched.`
         + ' Enter is still intercepted; clicking send is not.',
-        { composer: describeElement(input), triedSendSelectors: siteConfig.sendSelectors },
+        {
+          composer: describeElement(input),
+          triedSendSelectors: siteConfig.sendSelectors,
+          clickablesNearComposer: describeSendCandidates(input),
+        },
       );
       return;
     }
@@ -240,8 +244,12 @@
     const classes = typeof element.className === 'string' && element.className
       ? `.${element.className.trim().split(/\s+/).slice(0, 3).join('.')}`
       : '';
-    const label = element.getAttribute?.('aria-label');
-    return `${element.tagName.toLowerCase()}${id}${classes}${label ? `[aria-label="${label}"]` : ''}`;
+    const attrs = ['aria-label', 'role', 'data-testid', 'type']
+      .map(name => [name, element.getAttribute?.(name)])
+      .filter(([, value]) => value)
+      .map(([name, value]) => `[${name}="${value}"]`)
+      .join('');
+    return `${element.tagName.toLowerCase()}${id}${classes}${attrs}`;
   }
 
   function hookInput() {
@@ -1651,13 +1659,19 @@
   // breaks the moment a site adjusts its copy — which is how Claude's send
   // button went unhooked — so these match on substance instead, and are tried
   // only after the site-specific list.
+  // Deliberately not restricted to <button>: a send control is often a div or
+  // span carrying role="button". Anything matched here still has to survive the
+  // clickable/ancestor checks in findSendButton.
   const SEND_FALLBACK_SELECTORS = [
-    'button[data-testid*="send" i]',
-    'button[aria-label*="send" i]',
-    'form button[type="submit"]',
-    'fieldset button[type="submit"]',
-    'button[type="submit"]',
+    '[data-testid*="send" i]',
+    '[aria-label*="send" i]',
+    'form [type="submit"]',
+    'fieldset [type="submit"]',
+    '[type="submit"]',
   ];
+
+  /** Elements a click interceptor can reasonably be bound to. */
+  const CLICKABLE_SELECTOR = 'button, [role="button"], [type="submit"], a[href]';
 
   const SITE_CONFIGS = {
     'chatgpt.com': {
@@ -1773,10 +1787,29 @@
     const direct = findElement(specific);
     if (direct) return direct;
     for (const scope of composerScopes(composer)) {
-      const scoped = findElement(SEND_FALLBACK_SELECTORS, scope);
+      const scoped = findElement(SEND_FALLBACK_SELECTORS, scope, candidate =>
+        // A wrapper that contains the composer is a layout container, not the
+        // send control. Binding to it would preventDefault every click in the
+        // composer and break typing entirely.
+        candidate.matches(CLICKABLE_SELECTOR) && !candidate.contains(composer));
       if (scoped) return scoped;
     }
     return null;
+  }
+
+  /**
+   * Every clickable near the composer, for when no selector matched.
+   *
+   * Guessing at a send control one selector at a time needs a round trip per
+   * guess. This reports what is actually there instead.
+   */
+  function describeSendCandidates(composer) {
+    const scopes = composerScopes(composer);
+    const scope = scopes[scopes.length - 1] || document;
+    return [...scope.querySelectorAll(CLICKABLE_SELECTOR)]
+      .filter(candidate => !candidate.contains(composer))
+      .slice(0, 15)
+      .map(describeElement);
   }
 
   /** The composer's form, then a few ancestors, nearest first. */
@@ -1792,10 +1825,11 @@
     return scopes;
   }
 
-  function findElement(selectors, root = document) {
+  function findElement(selectors, root = document, accept = null) {
     for (const sel of selectors) {
       const candidates = root.querySelectorAll(sel);
       for (const element of candidates) {
+        if (accept && !accept(element)) continue;
         const rect = element.getBoundingClientRect();
         const style = getComputedStyle(element);
         if (rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none') {
