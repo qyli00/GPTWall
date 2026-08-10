@@ -39,7 +39,12 @@ const ENTITY_PATTERNS = [
   },
   {
     type: 'money',
-    regex: /\$[\d,]+(?:\.\d{2})?(?:\s?(?:million|billion|thousand|USD|EUR|GBP))?\b/gi,
+    // Three shapes: a currency symbol, a bare amount qualified by an ISO code,
+    // and a bare amount with a magnitude word. Anchoring on `$` alone missed
+    // every non-USD figure, which then fell through to the generic `number`
+    // pattern below — and `number` is a generic type word, so a `money` policy
+    // never matched it and the amount was sent unredacted.
+    regex: /(?:[$€£¥₹]\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:million|billion|thousand))?(?:\s?(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|INR))?|\b\d[\d,]*(?:\.\d+)?\s?(?:million|billion|thousand)?\s?(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|INR)|\b\d[\d,]*(?:\.\d+)?\s?(?:million|billion|thousand))\b/gi,
   },
   {
     type: 'number',
@@ -113,6 +118,21 @@ const NOT_NAMES = new Set([
   'according','based','using','including','following','given','note','example','please',
 ]);
 
+// Words above that are also attested surnames. They must keep blocking the
+// standalone-name and location heuristics, but must never block the surname
+// position: rejecting "Young" there still emits the bare first name, so the
+// prompt goes out half-redacted ("[Person_1] Young") while the review panel
+// reports the name as protected. Erring toward a surname match over-redacts,
+// which is the safe direction for an egress filter.
+const SURNAME_CAPABLE = new Set([
+  'young', 'long', 'little', 'small', 'best', 'good', 'great', 'back', 'way',
+  'well', 'right', 'early', 'march', 'may', 'august',
+]);
+
+// Stop-list for the surname position only: the grammatical words that can
+// never follow a first name as a surname.
+const NOT_SURNAMES = new Set([...NOT_NAMES].filter(word => !SURNAME_CAPABLE.has(word)));
+
 /**
  * Extract entities from text using regex patterns and heuristics.
  * Returns a graph object: { nodes: [{id, type}], edges: [] }
@@ -173,7 +193,7 @@ function detectPersonNames(text) {
     const cleaned = words[i].replace(/[^A-Za-z]/g, '');
     if (COMMON_FIRST_NAMES.has(cleaned.toLowerCase())) {
       const next = words[i + 1].replace(/[^A-Za-z']/g, '');
-      if (next && /^[A-Z]/.test(next) && next.length > 1 && !NOT_NAMES.has(next.toLowerCase())) {
+      if (next && /^[A-Z]/.test(next) && next.length > 1 && !NOT_SURNAMES.has(next.toLowerCase())) {
         names.add(`${cleaned} ${next}`);
       }
       // Also add the first name alone if it's capitalized in context
