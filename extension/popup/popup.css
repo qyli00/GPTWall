@@ -566,6 +566,9 @@ body {
 }
 .template-entry-meta span:first-child { background: #eff6ff; color: #2563eb; }
 .template-entry-meta .is-customized { background: #fef3c7; color: #a16207; }
+.template-entry-meta .is-danger { background: #fee2e2; color: #b91c1c; }
+.template-entry.is-hidden-template > .template-entry-summary { opacity: .55; }
+.template-entry.is-hidden-template > .template-entry-summary code { text-decoration: line-through; }
 .template-prompt-preview > span {
   display: block;
   margin-bottom: 5px;

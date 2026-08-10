@@ -101,3 +101,58 @@ test('malformed built-in overrides fall back to the source template', () => {
   assert.match(result.expanded, /preserving its meaning/);
   assert.doesNotMatch(result.expanded, /No placeholders here/);
 });
+
+test('a renamed built-in answers to its new command and drops the old one', () => {
+  const overrides = {
+    tldr: { name: 'sum', label: 'Summarize', fields: ['input'], template: 'Condense:\n\n{input}' },
+  };
+
+  const renamed = templates.expandTemplate('%sum some notes', [], overrides);
+  assert.equal(renamed.matched, true);
+  assert.equal(renamed.valid, true);
+  assert.match(renamed.expanded, /Condense:/);
+
+  assert.equal(templates.expandTemplate('%tldr some notes', [], overrides).matched, false);
+  const names = templates.getCommandSuggestions('%', [], overrides).map(item => item.name);
+  assert.ok(names.includes('sum'));
+  assert.ok(!names.includes('tldr'));
+});
+
+test('changing a built-in’s fields replaces its parsing, shorthand, and aliases', () => {
+  const overrides = {
+    rewrite: { fields: ['Tone', 'Body'], template: 'In a {Tone} tone:\n\n{Body}' },
+  };
+
+  const result = templates.expandTemplate('%rewrite [Tone] warm [Body] my draft', [], overrides);
+  assert.equal(result.valid, true);
+  assert.match(result.expanded, /In a warm tone:/);
+  assert.match(result.expanded, /my draft/);
+
+  // "Style" aliased to Requirement on the stock template; that field is gone.
+  const stale = templates.expandTemplate('%rewrite [Style] warm [Text] my draft', [], overrides);
+  assert.equal(stale.valid, false);
+});
+
+test('a hidden built-in stops expanding and leaves the autocomplete list', () => {
+  const overrides = { polish: { hidden: true } };
+
+  assert.equal(templates.expandTemplate('%polish some text', [], overrides).matched, false);
+  assert.ok(!templates.getCommandSuggestions('%', [], overrides).map(item => item.name).includes('polish'));
+  // Untouched built-ins are unaffected.
+  assert.equal(templates.expandTemplate('%tldr some text', [], overrides).matched, true);
+});
+
+test('a rename onto another built-in falls back rather than shadowing it', () => {
+  const overrides = {
+    polish: { name: 'tldr', label: 'Polish', fields: ['input'], template: 'Polish:\n\n{input}' },
+  };
+
+  // %tldr must still be the real summarizer, and %polish must survive.
+  assert.match(templates.expandTemplate('%tldr some text', [], overrides).expanded, /Summarize the key points/);
+  assert.match(templates.expandTemplate('%polish some text', [], overrides).expanded, /Polish:/);
+});
+
+test('an override missing a placeholder for its own fields is ignored', () => {
+  const overrides = { tldr: { fields: ['input'], template: 'No placeholder here.' } };
+  assert.match(templates.expandTemplate('%tldr some text', [], overrides).expanded, /Summarize the key points/);
+});

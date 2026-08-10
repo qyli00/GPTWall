@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 import {
   countTemplateEntries,
+  hideBuiltinTemplate,
   getTemplateUsage,
   renderTemplateCatalog,
   resetBuiltinTemplateOverride,
@@ -52,23 +53,22 @@ test('custom entries expose their complete escaped prompt and a scoped delete ac
   assert.equal(countTemplateEntries([], customs), 1);
 });
 
-test('edits and resets built-in prompt overrides without changing command syntax', () => {
+test('edits a built-in prompt and keeps its stock command when none is given', () => {
   const result = updateBuiltinTemplateOverride({}, 'rewrite', {
-    name: 'ignored-name',
-    fields: 'ignored-field',
     label: 'Rewrite my way',
     template: 'Apply {Requirement} to this text:\n\n{Text}',
   }, builtins);
 
   assert.equal(result.valid, true);
   assert.deepEqual(result.override, {
+    name: 'rewrite',
     label: 'Rewrite my way',
+    fields: ['Requirement', 'Text'],
     template: 'Apply {Requirement} to this text:\n\n{Text}',
   });
   const html = renderTemplateCatalog(builtins, [], 'builtin:rewrite', result.overrides);
   assert.match(html, /data-template-edit-form="builtin:rewrite"/);
   assert.match(html, /Edit built-in template/);
-  assert.match(html, /value="rewrite"[^>]+readonly/);
   assert.match(html, /Customized/);
   assert.deepEqual(resetBuiltinTemplateOverride(result.overrides, 'rewrite'), {});
 
@@ -77,6 +77,55 @@ test('edits and resets built-in prompt overrides without changing command syntax
   }, builtins);
   assert.equal(invalid.valid, false);
   assert.match(invalid.error, /\{Text\}/);
+});
+
+test('a built-in command and its fields are editable, and stay keyed to the stock name', () => {
+  const result = updateBuiltinTemplateOverride({}, 'rewrite', {
+    name: 'Redo It',
+    label: 'Redo',
+    fields: 'Tone, Body',
+    template: 'In a {Tone} tone:\n\n{Body}',
+  }, builtins);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.override.name, 'redo-it');
+  assert.deepEqual(result.override.fields, ['Tone', 'Body']);
+  // Storage stays keyed on the stock name so the override survives a rename.
+  assert.deepEqual(Object.keys(result.overrides), ['rewrite']);
+
+  const html = renderTemplateCatalog(builtins, [], null, result.overrides);
+  assert.match(html, /%redo-it/);
+  assert.match(html, /data-template-edit="builtin:rewrite"/);
+  assert.doesNotMatch(html, /value="rewrite"[^>]+readonly/);
+});
+
+test('a built-in rename is refused when it collides with another command', () => {
+  const ontoBuiltin = updateBuiltinTemplateOverride({}, 'rewrite', {
+    name: 'tldr', fields: 'Requirement, Text', template: '{Requirement} {Text}',
+  }, builtins);
+  assert.equal(ontoBuiltin.valid, false);
+  assert.match(ontoBuiltin.error, /already used/);
+
+  const customs = [{ name: 'memo', label: 'Memo', fields: ['topic'], template: 'About {topic}' }];
+  const ontoCustom = updateBuiltinTemplateOverride({}, 'rewrite', {
+    name: 'memo', fields: 'Requirement, Text', template: '{Requirement} {Text}',
+  }, builtins, customs);
+  assert.equal(ontoCustom.valid, false);
+  assert.match(ontoCustom.error, /already used/);
+});
+
+test('a built-in can be removed from the composer and restored', () => {
+  const hidden = hideBuiltinTemplate({}, 'polish');
+  assert.deepEqual(hidden, { polish: { hidden: true } });
+
+  const html = renderTemplateCatalog(builtins, [], null, hidden);
+  assert.match(html, /data-template-restore="polish"/);
+  assert.match(html, /Removed/);
+  // A removed template offers restore instead of edit or delete.
+  assert.doesNotMatch(html, /data-template-hide="polish"/);
+
+  assert.deepEqual(resetBuiltinTemplateOverride(hidden, 'polish'), {});
+  assert.match(renderTemplateCatalog(builtins, [], null, {}), /data-template-hide="polish"/);
 });
 
 test('renders a selected custom template as an in-place editor', () => {

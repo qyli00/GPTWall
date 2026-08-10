@@ -294,18 +294,73 @@ function normalizeCustomTemplates(templates) {
   return normalized;
 }
 
+/**
+ * Resolve built-ins against the user's overrides.
+ *
+ * An override is keyed by the built-in's stock name, which stays its identity
+ * even after the command is renamed. It may carry `name`, `label`, `fields`,
+ * `template`, or `hidden`; anything absent or invalid falls back to the stock
+ * definition rather than dropping the template.
+ */
 function applyBuiltinOverrides(overrides) {
   const source = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
-  return BUILTIN_TEMPLATES.map(template => {
+  const resolved = [];
+  for (const template of BUILTIN_TEMPLATES) {
     const override = source[template.name];
-    if (!override || typeof override !== 'object') return template;
-    const label = typeof override.label === 'string' && override.label.trim()
-      ? override.label.trim()
-      : template.label;
-    const prompt = typeof override.template === 'string' ? override.template.trim() : '';
-    if (!prompt || template.fields.some(field => !prompt.includes(`{${field}}`))) return template;
-    return { ...template, label, template: prompt };
+    if (!override || typeof override !== 'object') {
+      resolved.push(template);
+      continue;
+    }
+    if (override.hidden === true) continue;
+    resolved.push(mergeBuiltinOverride(template, override));
+  }
+
+  // Two overrides renamed to the same command would make expansion depend on
+  // declaration order. The first definition keeps it; the popup rejects the
+  // collision up front, so this is only a backstop for hand-edited storage.
+  const seen = new Set();
+  return resolved.filter(template => {
+    const key = template.name.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
+}
+
+function mergeBuiltinOverride(template, override) {
+  const fields = Array.isArray(override.fields)
+    ? override.fields.map(field => String(field || '').trim()).filter(Boolean)
+    : template.fields;
+  if (!fields.length || new Set(fields.map(field => field.toLowerCase())).size !== fields.length) return template;
+
+  const prompt = typeof override.template === 'string' ? override.template.trim() : '';
+  if (!prompt || fields.some(field => !prompt.includes(`{${field}}`))) return template;
+
+  // A rename onto another built-in's stock command would shadow that template
+  // entirely, so it is refused here as well as in the popup.
+  const renamed = typeof override.name === 'string' ? override.name.trim().toLowerCase() : '';
+  const shadows = renamed !== template.name
+    && BUILTIN_TEMPLATES.some(item => item.name === renamed);
+  const name = !shadows && /^[a-z][a-z0-9-]*$/.test(renamed) ? renamed : template.name;
+  const label = typeof override.label === 'string' && override.label.trim()
+    ? override.label.trim()
+    : template.label;
+
+  const next = { ...template, name, label, fields, template: prompt };
+  const fieldsChanged = fields.length !== template.fields.length
+    || fields.some((field, index) => field !== template.fields[index]);
+  if (fieldsChanged) {
+    // optionalFields, defaults, aliases, and fallbackField are all keyed to the
+    // stock field names. Once the fields change they describe a template that
+    // no longer exists, and parseFields would apply them to the wrong sections.
+    delete next.optionalFields;
+    delete next.defaults;
+    delete next.aliases;
+    delete next.fallbackField;
+  }
+  // The stock usage string names the stock command and fields.
+  if (fieldsChanged || name !== template.name) delete next.usage;
+  return next;
 }
 
 function escapeRegex(value) {

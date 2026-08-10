@@ -8,6 +8,7 @@ import {
 } from './policy-view.js';
 import {
   countTemplateEntries,
+  hideBuiltinTemplate,
   renderTemplateCatalog,
   resetBuiltinTemplateOverride,
   updateBuiltinTemplateOverride,
@@ -325,6 +326,26 @@ document.addEventListener('DOMContentLoaded', () => {
         setStatus(elements.templateStatus, `%${button.dataset.templateReset} reset to its default prompt`, 'success');
       });
     });
+    elements.templateList.querySelectorAll('[data-template-hide]').forEach(button => {
+      button.addEventListener('click', async () => {
+        templateOverrides = hideBuiltinTemplate(templateOverrides, button.dataset.templateHide);
+        editingTemplateKey = null;
+        await chrome.storage.local.set({ templateOverrides });
+        renderTemplates();
+        setStatus(elements.templateStatus, `%${button.dataset.templateHide} removed — restore it from the list`, 'success');
+      });
+    });
+    elements.templateList.querySelectorAll('[data-template-restore]').forEach(button => {
+      button.addEventListener('click', async () => {
+        // Restoring drops the whole override, so a template removed after being
+        // customized comes back as the stock definition.
+        templateOverrides = resetBuiltinTemplateOverride(templateOverrides, button.dataset.templateRestore);
+        editingTemplateKey = null;
+        await chrome.storage.local.set({ templateOverrides });
+        renderTemplates();
+        setStatus(elements.templateStatus, `%${button.dataset.templateRestore} restored`, 'success');
+      });
+    });
     elements.templateList.querySelector('[data-template-edit-cancel]')?.addEventListener('click', () => {
       editingTemplateKey = null;
       renderTemplates();
@@ -336,7 +357,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const draft = Object.fromEntries(new FormData(event.currentTarget).entries());
       const builtinName = editKey.startsWith('builtin:') ? editKey.slice('builtin:'.length) : '';
       const result = builtinName
-        ? updateBuiltinTemplateOverride(templateOverrides, builtinName, draft, builtinTemplates)
+        ? updateBuiltinTemplateOverride(templateOverrides, builtinName, draft, builtinTemplates, customTemplates)
         : updateCustomTemplate(
             customTemplates,
             Number(editKey.slice('custom:'.length)),

@@ -77,27 +77,69 @@ export function updateCustomTemplate(customTemplates = [], storageIndex, draft, 
   };
 }
 
-export function updateBuiltinTemplateOverride(overrides = {}, name, draft, builtinTemplates = []) {
+export function updateBuiltinTemplateOverride(
+  overrides = {},
+  name,
+  draft,
+  builtinTemplates = [],
+  customTemplates = [],
+) {
   const source = normalizeOverrideMap(overrides);
-  const builtin = normalizeTemplates(builtinTemplates, 'Built-in')
+  const stock = normalizeTemplates(builtinTemplates, 'Built-in')
     .find(template => template.name.toLowerCase() === String(name || '').toLowerCase());
-  if (!builtin) return { valid: false, error: 'This built-in template no longer exists.', overrides: source };
+  if (!stock) return { valid: false, error: 'This built-in template no longer exists.', overrides: source };
 
-  const label = String(draft?.label || '').trim() || builtin.label;
+  const command = String(draft?.name ?? stock.name).trim().toLowerCase().replace(/\s+/g, '-');
+  if (!/^[a-z][a-z0-9-]*$/.test(command)) {
+    return { valid: false, error: 'Template command must start with a letter and use only letters, numbers, or hyphens.', overrides: source };
+  }
+
+  // Copied rather than aliased so the stored override never shares a mutable
+  // array with the catalog it was derived from.
+  const fields = draft?.fields === undefined
+    ? Array.from(stock.fields, String)
+    : normalizeDraftFields(draft.fields);
+  if (!fields.length) return { valid: false, error: 'Add at least one field.', overrides: source };
+  const invalidField = fields.find(field => !/^[a-z][a-z0-9 _-]*$/i.test(field));
+  if (invalidField) {
+    return { valid: false, error: `Field “${invalidField}” must start with a letter and use only letters, numbers, spaces, underscores, or hyphens.`, overrides: source };
+  }
+  if (new Set(fields.map(field => field.toLowerCase())).size !== fields.length) {
+    return { valid: false, error: 'Field names must be unique.', overrides: source };
+  }
+
   const template = String(draft?.template || '').trim();
   if (!template) return { valid: false, error: 'Add the full prompt template.', overrides: source };
-  const missingPlaceholder = builtin.fields.find(field => !template.includes(`{${field}}`));
+  const missingPlaceholder = fields.find(field => !template.includes(`{${field}}`));
   if (missingPlaceholder) {
     return { valid: false, error: `Template is missing {${missingPlaceholder}}.`, overrides: source };
   }
 
-  const override = { label, template };
+  // A rename must not shadow another command, or one of the two becomes
+  // unreachable from the composer.
+  if (command !== stock.name) {
+    const taken = effectiveBuiltinNames(builtinTemplates, source, stock.name)
+      .concat(normalizeTemplates(customTemplates, 'Custom').map(item => item.name.toLowerCase()));
+    if (taken.includes(command)) {
+      return { valid: false, error: `%${command} is already used by another template.`, overrides: source };
+    }
+  }
+
+  const label = String(draft?.label || '').trim() || stock.label;
+  const override = { name: command, label, fields, template };
   return {
     valid: true,
     error: '',
     override,
-    overrides: { ...source, [builtin.name]: override },
+    overrides: { ...source, [stock.name]: override },
   };
+}
+
+/** Remove a built-in from the composer without discarding its stock definition. */
+export function hideBuiltinTemplate(overrides = {}, name) {
+  const key = String(name || '');
+  if (!key) return normalizeOverrideMap(overrides);
+  return { ...normalizeOverrideMap(overrides), [key]: { hidden: true } };
 }
 
 export function resetBuiltinTemplateOverride(overrides = {}, name) {
@@ -106,13 +148,22 @@ export function resetBuiltinTemplateOverride(overrides = {}, name) {
   return next;
 }
 
+/** Commands the built-ins currently answer to, excluding one being edited. */
+function effectiveBuiltinNames(builtinTemplates, overrides, excludeStockName) {
+  return normalizeBuiltinTemplates(builtinTemplates, overrides)
+    .filter(template => template.key !== excludeStockName && !template.hidden)
+    .map(template => template.name.toLowerCase());
+}
+
 function renderGroup(title, templates, source, editingKey = null) {
   if (!templates.length) return '';
   return `
     <section class="template-group" aria-label="${escapeAttr(title)}">
       <div class="template-group-heading"><span>${escapeHtml(title)}</span><span>${templates.length}</span></div>
       ${templates.map(template => {
-        const entryKey = source === 'builtin' ? `builtin:${template.name}` : `custom:${template.storageIndex}`;
+        // Built-ins key on the stock name so a renamed command keeps its
+        // identity in storage and in every data-attribute below.
+        const entryKey = source === 'builtin' ? `builtin:${template.key}` : `custom:${template.storageIndex}`;
         return renderEntry(template, entryKey, entryKey === editingKey);
       }).join('')}
     </section>
@@ -124,8 +175,9 @@ function renderEntry(template, editKey, editing = false) {
   const fields = template.fields.length ? template.fields : ['input'];
   const builtin = editKey.startsWith('builtin:');
   const customIndex = builtin ? null : Number(editKey.slice('custom:'.length));
+  const stockName = builtin ? template.key : template.name;
   return `
-    <details class="template-entry${editing ? ' is-editing' : ''}" data-template-name="${escapeAttr(template.name)}"${editing ? ' open' : ''}>
+    <details class="template-entry${editing ? ' is-editing' : ''}${template.hidden ? ' is-hidden-template' : ''}" data-template-name="${escapeAttr(template.name)}"${editing ? ' open' : ''}>
       <summary class="template-entry-summary">
         <span class="template-entry-copy">
           <span class="template-entry-title"><code>%${escapeHtml(template.name)}</code><strong>${escapeHtml(template.label)}</strong></span>
@@ -136,23 +188,30 @@ function renderEntry(template, editKey, editing = false) {
       <div class="template-entry-details">
         <div class="template-entry-meta">
           <span>${escapeHtml(template.source)}</span>
+          ${template.hidden ? '<span class="is-danger">Removed</span>' : ''}
           ${template.overridden ? '<span class="is-customized">Customized</span>' : ''}
           ${fields.map(field => `<span>${escapeHtml(field)}</span>`).join('')}
         </div>
-        ${editing
-          ? renderTemplateEditor(template, editKey, builtin)
-          : `<div class="inline-entry-actions">
-              <button class="inline-action" type="button" data-template-edit="${escapeAttr(editKey)}">Edit template</button>
-              ${builtin
-                ? template.overridden
-                  ? `<button class="inline-action is-danger" type="button" data-template-reset="${escapeAttr(template.name)}">Reset to default</button>`
-                  : ''
-                : `<button class="inline-action is-danger" type="button" data-template-delete="${customIndex}" aria-label="Delete ${escapeAttr(template.name)} template">Delete</button>`}
+        ${template.hidden
+          ? `<div class="inline-entry-actions">
+              <button class="inline-action" type="button" data-template-restore="${escapeAttr(stockName)}">Restore this template</button>
             </div>
             <div class="template-prompt-preview">
-              <span>Full prompt</span>
-              <pre>${escapeHtml(template.template)}</pre>
-            </div>`}
+              <span>Removed from the composer — %${escapeHtml(template.name)} will not expand.</span>
+            </div>`
+          : editing
+            ? renderTemplateEditor(template, editKey, builtin)
+            : `<div class="inline-entry-actions">
+                <button class="inline-action" type="button" data-template-edit="${escapeAttr(editKey)}">Edit template</button>
+                ${builtin
+                  ? `${template.overridden ? `<button class="inline-action" type="button" data-template-reset="${escapeAttr(stockName)}">Reset to default</button>` : ''}
+                     <button class="inline-action is-danger" type="button" data-template-hide="${escapeAttr(stockName)}" aria-label="Remove ${escapeAttr(template.name)} template">Delete</button>`
+                  : `<button class="inline-action is-danger" type="button" data-template-delete="${customIndex}" aria-label="Delete ${escapeAttr(template.name)} template">Delete</button>`}
+              </div>
+              <div class="template-prompt-preview">
+                <span>Full prompt</span>
+                <pre>${escapeHtml(template.template)}</pre>
+              </div>`}
       </div>
     </details>
   `;
@@ -162,9 +221,9 @@ function renderTemplateEditor(template, editKey, builtin) {
   return `
     <form class="inline-editor template-inline-editor" data-template-edit-form="${escapeAttr(editKey)}">
       <div class="inline-editor-heading"><strong>Edit ${builtin ? 'built-in' : 'custom'} template</strong><span>Changes apply to the next command.</span></div>
-      <label>Command<input name="name" value="${escapeAttr(template.name)}" autocomplete="off" ${builtin ? 'readonly' : 'required'}></label>
+      <label>Command<input name="name" value="${escapeAttr(template.name)}" autocomplete="off" required><small>Typed as %command in the composer.</small></label>
       <label>Display name<input name="label" value="${escapeAttr(template.label)}" autocomplete="off"></label>
-      <label>Fields<input name="fields" value="${escapeAttr(template.fields.join(', '))}" autocomplete="off" ${builtin ? 'readonly' : 'required'}><small>${builtin ? 'Built-in command fields stay fixed so its typing syntax remains compatible.' : 'Comma-separated; every field needs a matching {placeholder}.'}</small></label>
+      <label>Fields<input name="fields" value="${escapeAttr(template.fields.join(', '))}" autocomplete="off" required><small>Comma-separated; every field needs a matching {placeholder}.${builtin ? ' Changing these drops this built-in’s shorthand and field aliases.' : ''}</small></label>
       <label>Full prompt<textarea name="template" rows="5" required>${escapeHtml(template.template)}</textarea></label>
       <div class="inline-editor-actions">
         <button class="btn btn-primary btn-sm" type="submit">Save changes</button>
@@ -174,19 +233,43 @@ function renderTemplateEditor(template, editKey, builtin) {
   `;
 }
 
+/**
+ * Resolve built-ins for display. `key` is the stock name — the stable identity
+ * the override map and every data-attribute are keyed on — while `name` is the
+ * command the composer actually answers to after a rename.
+ */
 function normalizeBuiltinTemplates(templates, overrides) {
   const source = normalizeOverrideMap(overrides);
   return normalizeTemplates(templates, 'Built-in').map(template => {
+    const stock = { ...template, key: template.name, overridden: false, hidden: false };
     const override = source[template.name];
-    if (!override || typeof override !== 'object') return { ...template, overridden: false };
+    if (!override || typeof override !== 'object') return stock;
+    if (override.hidden === true) return { ...stock, hidden: true };
+
+    const fields = Array.isArray(override.fields)
+      ? override.fields.map(field => String(field || '').trim()).filter(Boolean)
+      : template.fields;
     const prompt = typeof override.template === 'string' ? override.template.trim() : '';
-    if (!prompt || template.fields.some(field => !prompt.includes(`{${field}}`))) {
-      return { ...template, overridden: false };
+    // Mirrors applyBuiltinOverrides: an override the runtime would reject must
+    // not be shown as active, or the catalog would advertise a prompt that
+    // never expands.
+    if (!fields.length
+      || new Set(fields.map(field => field.toLowerCase())).size !== fields.length
+      || !prompt
+      || fields.some(field => !prompt.includes(`{${field}}`))) {
+      return stock;
     }
+
+    const renamed = typeof override.name === 'string' ? override.name.trim().toLowerCase() : '';
+    const shadows = renamed !== template.name
+      && normalizeTemplates(templates, 'Built-in').some(item => item.name === renamed);
     return {
-      ...template,
+      ...stock,
+      name: !shadows && /^[a-z][a-z0-9-]*$/.test(renamed) ? renamed : template.name,
       label: typeof override.label === 'string' && override.label.trim() ? override.label.trim() : template.label,
+      fields,
       template: prompt,
+      usage: '',
       overridden: true,
     };
   });
