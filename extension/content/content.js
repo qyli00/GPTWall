@@ -21,11 +21,14 @@
   let policies = [];
   let customTemplates = [];
   let templateOverrides = {};
+  let templatesLoaded = false;
   let enabled = true;
   let inputElement = null;
   let responseObserver = null;
   let toolbarEl = null;
   let autocompleteEl = null;
+  let autocompleteSuggestions = [];
+  let autocompleteIndex = 0;
   let sendButton = null;
   let formElement = null;
   let toolbarMinimized = false;
@@ -72,10 +75,16 @@
     // Load policies, templates, and enabled state from storage
     chrome.storage.local.get(['records', 'gptwall_enabled', 'customTemplates', 'templateOverrides', 'toolbarMinimized', 'toolbarPosition', 'backend', 'gptwall_always_allow'], (result) => {
       policies = result.records || [];
-      customTemplates = result.customTemplates || [];
-      templateOverrides = result.templateOverrides && typeof result.templateOverrides === 'object'
-        ? result.templateOverrides
-        : {};
+      // The onChanged listener below is registered synchronously, so an edit
+      // saved while this read was in flight would otherwise be clobbered by
+      // the older snapshot it returns.
+      if (!templatesLoaded) {
+        customTemplates = result.customTemplates || [];
+        templateOverrides = result.templateOverrides && typeof result.templateOverrides === 'object'
+          ? result.templateOverrides
+          : {};
+        templatesLoaded = true;
+      }
       enabled = result.gptwall_enabled !== false;
       toolbarMinimized = result.toolbarMinimized === true;
       toolbarPosition = result.toolbarPosition || null;
@@ -90,8 +99,14 @@
         policies = changes.records.newValue || [];
         scheduleLiveLint();
       }
-      if (changes.customTemplates) customTemplates = changes.customTemplates.newValue || [];
-      if (changes.templateOverrides) templateOverrides = changes.templateOverrides.newValue || {};
+      if (changes.customTemplates) {
+        customTemplates = changes.customTemplates.newValue || [];
+        templatesLoaded = true;
+      }
+      if (changes.templateOverrides) {
+        templateOverrides = changes.templateOverrides.newValue || {};
+        templatesLoaded = true;
+      }
       if (changes.gptwall_enabled) {
         enabled = changes.gptwall_enabled.newValue !== false;
         if (enabled) scheduleLiveLint();
@@ -122,6 +137,14 @@
 
   function setup() {
     createToolbar();
+    // Bound to the document in the capture phase, not to the composer.
+    // Listeners on the event target itself fire in registration order
+    // regardless of the capture flag, and rich-text editors mount and bind
+    // their own key handling long before this script hooks the node at
+    // document_idle — so on Claude's ProseMirror composer, Enter reached the
+    // editor's submit keymap before stopImmediatePropagation() could run.
+    // A capture listener on an ancestor always runs first.
+    document.addEventListener('keydown', handleKeydown, true);
     hookInput();
     watchResponses();
     scheduleLiveLint();
@@ -171,7 +194,6 @@
     const nextForm = nextInput.closest('form');
     if (nextInput === inputElement && nextSendButton === sendButton && nextForm === formElement) return;
 
-    inputElement?.removeEventListener('keydown', handleKeydown, true);
     inputElement?.removeEventListener('input', handleInputChange, true);
     sendButton?.removeEventListener('click', handleSend, true);
     formElement?.removeEventListener('submit', handleSend, true);
@@ -180,8 +202,8 @@
     sendButton = nextSendButton;
     formElement = nextForm;
 
-    // Intercept keyboard Enter (send shortcut)
-    inputElement.addEventListener('keydown', handleKeydown, true);
+    // Enter is intercepted by a document-level listener installed in setup(),
+    // not by one bound here — see the comment there.
 
     // Show autocomplete when typing %commands
     inputElement.addEventListener('input', handleInputChange, true);
@@ -212,8 +234,42 @@
     return liveLintPlan.text === text ? liveLintPlan.matches.length > 0 : true;
   }
 
+  /** The document-level listener must ignore keys outside the composer. */
+  function composerContains(target) {
+    if (!inputElement || !(target instanceof Node)) return false;
+    return target === inputElement || inputElement.contains(target);
+  }
+
   async function handleKeydown(e) {
+    if (!composerContains(e.target)) return;
     if (Date.now() < bypassUntil) return;
+
+    // Template picking owns the arrow keys, Tab, Enter, and Escape while the
+    // list is open, so a template can be chosen without reaching for the mouse.
+    if (isAutocompleteOpen()) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        const count = autocompleteSuggestions.length;
+        autocompleteIndex = (autocompleteIndex + step + count) % count;
+        renderAutocompleteItems();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        hideAutocomplete();
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        applySuggestion(autocompleteSuggestions[autocompleteIndex]);
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       if (reviewState?.mode === 'final') {
         const currentText = siteConfig.getInputText(inputElement);
@@ -421,41 +477,82 @@
       document.body.appendChild(autocompleteEl);
     }
 
-    const tpl = window.__gptwall_templates;
-    const visibleSuggestions = suggestions.slice(0, 8);
-    autocompleteEl.innerHTML = visibleSuggestions.map((suggestion, index) => `
-      <div class="gptwall-ac-item" data-index="${index}">
-        <span class="gptwall-ac-cmd">%${escapeHtml(suggestion.name)}</span>
-        <span class="gptwall-ac-label">${escapeHtml(suggestion.label)}</span>
-        <span class="gptwall-ac-hint">${escapeHtml(tpl.getUsageHint(suggestion))}</span>
-      </div>
-    `).join('');
+    const previous = autocompleteSuggestions[autocompleteIndex]?.name;
+    autocompleteSuggestions = suggestions.slice(0, 8);
+    // Keep the highlight on the same template while the list narrows as the
+    // user keeps typing; fall back to the top entry once it drops out.
+    const carried = autocompleteSuggestions.findIndex(item => item.name === previous);
+    autocompleteIndex = carried === -1 ? 0 : carried;
+    renderAutocompleteItems();
 
     // Position above input
     const rect = inputElement.getBoundingClientRect();
     autocompleteEl.style.display = 'block';
     autocompleteEl.style.left = rect.left + 'px';
     autocompleteEl.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
+  }
 
-    // Bind click handlers
+  function renderAutocompleteItems() {
+    if (!autocompleteEl) return;
+    const tpl = window.__gptwall_templates;
+    autocompleteEl.innerHTML = autocompleteSuggestions.map((suggestion, index) => `
+      <div class="gptwall-ac-item ${index === autocompleteIndex ? 'is-active' : ''}"
+           data-index="${index}" role="option" aria-selected="${index === autocompleteIndex}">
+        <span class="gptwall-ac-cmd">%${escapeHtml(suggestion.name)}</span>
+        <span class="gptwall-ac-label">${escapeHtml(suggestion.label)}</span>
+        <span class="gptwall-ac-hint">${escapeHtml(tpl.getUsageHint(suggestion))}</span>
+      </div>
+    `).join('') + '<div class="gptwall-ac-legend">↑↓ choose · Tab or Enter insert · Esc dismiss</div>';
+
     autocompleteEl.querySelectorAll('.gptwall-ac-item').forEach(item => {
-      item.addEventListener('click', () => {
-        const tplObj = visibleSuggestions[Number(item.dataset.index)];
-        if (tplObj) {
-          const cmd = tplObj.name;
-          const hint = tplObj.fallbackField || (tplObj.fields.length === 1 && tplObj.fields[0] === 'input')
-            ? `%${cmd} `
-            : `%${cmd} ${tplObj.fields.map(f => `[${f}] `).join('')}`;
-          siteConfig.setInputText(inputElement, hint);
-          inputElement.focus();
-        }
-        hideAutocomplete();
+      const index = Number(item.dataset.index);
+      // Hover moves the same highlight the keyboard drives, so the two inputs
+      // never disagree about which template Enter would insert.
+      item.addEventListener('mouseenter', () => {
+        if (autocompleteIndex === index) return;
+        autocompleteIndex = index;
+        renderAutocompleteItems();
       });
+      item.addEventListener('click', () => applySuggestion(autocompleteSuggestions[index]));
     });
+  }
+
+  function isAutocompleteOpen() {
+    return Boolean(autocompleteEl) && autocompleteEl.style.display === 'block' && autocompleteSuggestions.length > 0;
+  }
+
+  function applySuggestion(template) {
+    if (template) {
+      const cmd = template.name;
+      const hint = template.fallbackField || (template.fields.length === 1 && template.fields[0] === 'input')
+        ? `%${cmd} `
+        : `%${cmd} ${template.fields.map(field => `[${field}] `).join('')}`;
+      siteConfig.setInputText(inputElement, hint);
+      inputElement.focus();
+      placeCaretAtEnd(inputElement);
+    }
+    hideAutocomplete();
+  }
+
+  /** Without this the caret lands at offset 0 and the next keystroke prefixes. */
+  function placeCaretAtEnd(element) {
+    if (element.tagName === 'TEXTAREA' || element.tagName === 'INPUT') {
+      const end = element.value.length;
+      element.setSelectionRange(end, end);
+      return;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
   }
 
   function hideAutocomplete() {
     if (autocompleteEl) autocompleteEl.style.display = 'none';
+    autocompleteSuggestions = [];
+    autocompleteIndex = 0;
   }
 
   // ─── Live Privacy Lint + Risk Review ────────────────────────────────────────
@@ -583,6 +680,8 @@
       ...base,
       plan: { ...base.plan, matches },
       counterState: counters,
+      // null means "derive from the matches"; a string is the user's own text.
+      previewOverride: null,
       error: '',
     };
   }
@@ -681,7 +780,7 @@
     const { mode, plan, templateExpanded, error } = reviewState;
     const activeMatches = plan.matches.filter(match => !match.allowedOnce);
     const riskCount = activeMatches.filter(match => match.risks.length).length;
-    const previewText = applyMatchesToText(reviewState.text, plan.matches);
+    const previewText = resolvePreviewText(reviewState);
     reviewEl.innerHTML = `
       <header class="gptwall-review-header">
         <div>
@@ -704,11 +803,13 @@
       </div>
       ${mode === 'final' ? `
         <div class="gptwall-preview-block">
-          <span>Message that will be sent</span>
-          <p>${escapeHtml(previewText)}</p>
+          <span id="gptwall-preview-label">Message that will be sent — edit it here before sending</span>
+          <textarea class="gptwall-preview-text" data-action="preview-text" rows="4" spellcheck="false"
+                    aria-labelledby="gptwall-preview-label">${escapeHtml(previewText)}</textarea>
+          <button class="gptwall-preview-reset" data-action="reset-preview" ${reviewState.previewOverride === null ? 'hidden' : ''}>Revert to the generated text</button>
         </div>
         <footer class="gptwall-review-footer">
-          <button class="gptwall-review-button is-quiet" data-action="edit-draft">Edit protected draft</button>
+          <button class="gptwall-review-button is-quiet" data-action="edit-draft">Edit in composer</button>
           <button class="gptwall-review-button is-primary" data-action="send-protected">Send protected</button>
         </footer>`
         : '<footer class="gptwall-review-footer"><span>Only new, uncertain, conflicting, or destructive matches interrupt sending.</span><button class="gptwall-review-button is-quiet" data-action="close">Close</button></footer>'}
@@ -746,12 +847,25 @@
     reviewEl.querySelector('[data-action="close"]')?.addEventListener('click', closeReview);
     reviewEl.querySelector('[data-action="send-protected"]')?.addEventListener('click', () => confirmReview(true));
     reviewEl.querySelector('[data-action="edit-draft"]')?.addEventListener('click', () => confirmReview(false));
+    reviewEl.querySelector('[data-action="preview-text"]')?.addEventListener('input', event => {
+      reviewState.previewOverride = event.target.value;
+      const reset = reviewEl.querySelector('[data-action="reset-preview"]');
+      if (reset) reset.hidden = false;
+    });
+    reviewEl.querySelector('[data-action="reset-preview"]')?.addEventListener('click', () => {
+      reviewState.previewOverride = null;
+      renderReview();
+    });
     reviewEl.querySelectorAll('[data-replacement-index]').forEach(input => {
       input.addEventListener('input', event => {
         const match = reviewState.plan.matches[Number(event.target.dataset.replacementIndex)];
         if (!match) return;
         match.replacement = event.target.value;
         match.edited = match.replacement !== match.suggestedReplacement;
+        // A per-match edit is the more specific instruction, so it regenerates
+        // the message and discards a hand-written one rather than silently
+        // having no effect on what gets sent.
+        reviewState.previewOverride = null;
         updateReviewPreview();
       });
     });
@@ -762,6 +876,9 @@
         match.allowedOnce = !match.allowedOnce;
         if (match.allowedOnce) allowOnceMatchIds.add(match.id);
         else allowOnceMatchIds.delete(match.id);
+        // Changing which matches apply changes the message, so a hand-written
+        // one is stale — keeping it would make this toggle a no-op on send.
+        reviewState.previewOverride = null;
         renderReview();
         updateToolbar();
       });
@@ -771,10 +888,19 @@
     });
   }
 
+  /** The hand-edited message wins over the generated one when present. */
+  function resolvePreviewText(state) {
+    return typeof state?.previewOverride === 'string'
+      ? state.previewOverride
+      : applyMatchesToText(state.text, state.plan.matches);
+  }
+
   function updateReviewPreview() {
-    const preview = reviewEl?.querySelector('.gptwall-preview-block p');
+    const preview = reviewEl?.querySelector('[data-action="preview-text"]');
     if (preview && reviewState) {
-      preview.textContent = applyMatchesToText(reviewState.text, reviewState.plan.matches);
+      preview.value = resolvePreviewText(reviewState);
+      const reset = reviewEl.querySelector('[data-action="reset-preview"]');
+      if (reset) reset.hidden = reviewState.previewOverride === null;
     }
   }
 
@@ -793,6 +919,7 @@
       }
     }
     showNotification(`Always allowing “${match.original}”`);
+    reviewState.previewOverride = null;
     renderReview();
     scheduleLiveLint();
   }
@@ -823,7 +950,18 @@
       if (replacement) reserved.set(replacement, match.original);
     }
 
-    const transformed = applyMatchesToText(state.text, state.plan.matches);
+    const transformed = resolvePreviewText(state);
+    // A hand-edited message bypasses the plan, so re-check it: the user may
+    // have typed a protected value back in. Their edit stands — this only
+    // makes sure the choice is not silently invisible.
+    if (typeof state.previewOverride === 'string' && policyMatching) {
+      const reintroduced = activeMatches
+        .map(match => match.original)
+        .filter(original => policyMatching.findOccurrences(transformed, original).length > 0);
+      if (reintroduced.length) {
+        showNotification(`Sending “${reintroduced[0]}” unprotected — your edit restored it.`);
+      }
+    }
     anonCounters = { ...state.counterState };
     for (const match of activeMatches) {
       const replacement = String(match.replacement ?? '');
@@ -1364,6 +1502,9 @@
       .gptwall-preview-block { margin: 0 14px 12px; padding: 10px 12px; border: 1px solid #dbeafe; border-radius: 11px; background: #eff6ff; }
       .gptwall-preview-block > span { color: #1d4ed8; font-size: 10px; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; }
       .gptwall-preview-block p { max-height: 100px; overflow-y: auto; margin: 6px 0 0; color: #1e3a8a; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .gptwall-preview-text { display: block; width: 100%; box-sizing: border-box; max-height: 140px; margin: 6px 0 0; padding: 8px 10px; border: 1px solid #bfdbfe; border-radius: 8px; background: #fff; color: #1e3a8a; font: inherit; line-height: 1.45; resize: vertical; overflow-wrap: anywhere; }
+      .gptwall-preview-text:focus { outline: 2px solid #2563eb; outline-offset: -1px; border-color: #2563eb; }
+      .gptwall-preview-reset { margin: 6px 0 0; padding: 0; border: 0; background: none; color: #2563eb; font: inherit; font-size: 11px; text-decoration: underline; cursor: pointer; }
       .gptwall-review-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 14px; background: #fff; border-top: 1px solid #e2e8f0; }
       .gptwall-review-footer > span { margin-right: auto; color: #64748b; font-size: 11px; line-height: 1.35; }
       .gptwall-review-button.is-primary { border-color: #2563eb; background: #2563eb; color: #fff; }
@@ -1392,6 +1533,14 @@
         transition: background .12s;
       }
       .gptwall-ac-item:hover { background: rgba(255,255,255,.06); }
+      .gptwall-ac-item.is-active { background: rgba(96,165,250,.18); box-shadow: inset 2px 0 0 #60a5fa; }
+      .gptwall-ac-legend {
+        padding: 6px 16px 2px;
+        margin-top: 4px;
+        border-top: 1px solid rgba(255,255,255,.07);
+        color: #475569;
+        font-size: 10px;
+      }
       .gptwall-ac-cmd {
         font-weight: 600;
         color: #60a5fa;
@@ -1454,6 +1603,8 @@
       sendSelectors: [
         'button[aria-label="Send Message"]',
         'button[aria-label="Send message"]',
+        'button[aria-label="Send"]',
+        'fieldset button[type="submit"]',
       ],
       responseSelectors: [
         'div[data-is-streaming]',
