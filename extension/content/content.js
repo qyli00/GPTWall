@@ -28,7 +28,7 @@
   // Bump on every content-script change. Chrome keeps serving the cached file
   // until the extension is reloaded, so this is the only way to tell from the
   // page console whether the code under test is actually the code running.
-  const BUILD = '2026-08-09c';
+  const BUILD = '2026-08-09d';
   let enabled = true;
   let inputElement = null;
   let responseObserver = null;
@@ -152,6 +152,9 @@
     // editor's submit keymap before stopImmediatePropagation() could run.
     // A capture listener on an ancestor always runs first.
     document.addEventListener('keydown', handleKeydown, true);
+    // Clicks are classified at dispatch time rather than bound to a matched
+    // button, so interception no longer depends on a send selector matching.
+    document.addEventListener('click', handleDocumentClick, true);
     hookInput();
     watchResponses();
     scheduleLiveLint();
@@ -221,9 +224,10 @@
     }
     missingComposerPolls = 0;
     if (!send) {
-      console.warn(
-        `[GPTWall] Composer hooked on ${siteConfig.name}, but no send button matched.`
-        + ' Enter is still intercepted; clicking send is not.',
+      console.debug(
+        `[GPTWall] Composer hooked on ${siteConfig.name}; no send button matched a selector.`
+        + ' Enter and send clicks are still intercepted. Auto-send after review'
+        + ' falls back to a synthetic Enter.',
         {
           composer: describeElement(input),
           triedSendSelectors: siteConfig.sendSelectors,
@@ -266,23 +270,18 @@
     if (nextInput === inputElement && nextSendButton === sendButton && nextForm === formElement) return;
 
     inputElement?.removeEventListener('input', handleInputChange, true);
-    sendButton?.removeEventListener('click', handleSend, true);
     formElement?.removeEventListener('submit', handleSend, true);
 
     inputElement = nextInput;
     sendButton = nextSendButton;
     formElement = nextForm;
 
-    // Enter is intercepted by a document-level listener installed in setup(),
-    // not by one bound here — see the comment there.
+    // Enter and send clicks are both intercepted by document-level listeners
+    // installed in setup(). sendButton is kept only as the preferred way to
+    // deliver a protected message in releaseOriginalSend().
 
     // Show autocomplete when typing %commands
     inputElement.addEventListener('input', handleInputChange, true);
-
-    // Find and intercept send button clicks
-    if (sendButton) {
-      sendButton.addEventListener('click', handleSend, true);
-    }
 
     // Also intercept form submissions
     if (formElement) {
@@ -311,6 +310,35 @@
     if (backend !== 'ner') return '';
     if (liveLintPlan.text !== text) return '';
     return liveLintPlan.matches.length > 0 ? '' : 'the live lint found nothing to protect in this text';
+  }
+
+  /**
+   * Decide at click time whether a click is a send action.
+   *
+   * Pre-binding to a matched element required the send control to exist when
+   * hookInput ran and to match a selector — neither holds on every site, and a
+   * missed match meant clicking send was not intercepted at all. Here the real
+   * target is in hand, so a control that only renders once the composer has
+   * text is handled with no selector at all.
+   */
+  function isSendAction(target) {
+    if (!inputElement || !(target instanceof Element)) return false;
+    const control = target.closest(CLICKABLE_SELECTOR);
+    // A control containing the composer is a layout wrapper; treating a click
+    // on it as a send would block ordinary clicks inside the composer.
+    if (!control || control.contains(inputElement)) return false;
+    if (control === sendButton) return true;
+    if (!composerScopes(inputElement).some(scope => scope.contains(control))) return false;
+    if (control.getAttribute('type') === 'submit') return true;
+    const hint = ['aria-label', 'data-testid', 'title', 'name']
+      .map(attribute => control.getAttribute(attribute) || '')
+      .join(' ');
+    return /send/i.test(hint);
+  }
+
+  function handleDocumentClick(event) {
+    if (!isSendAction(event.target)) return;
+    handleSend(event);
   }
 
   /** The document-level listener must ignore keys outside the composer. */
@@ -521,13 +549,32 @@
   }
 
   function releaseOriginalSend() {
-    if (!sendButton) {
-      showNotification('No sensitive data found — send again to continue.');
-      return;
-    }
     armCanonicalization();
     bypassUntil = Date.now() + 800;
-    setTimeout(() => sendButton.click(), 0);
+    if (sendButton) {
+      setTimeout(() => sendButton.click(), 0);
+      return;
+    }
+    // No send control was located. Synthesize the Enter the user would have
+    // pressed; bypassUntil stops our own listener from re-entering. Untrusted
+    // events are best-effort, so the protected text stays in the composer and
+    // the user can still send manually if the site ignores them.
+    const composer = inputElement;
+    if (!composer) return;
+    setTimeout(() => {
+      composer.focus();
+      for (const type of ['keydown', 'keypress', 'keyup']) {
+        composer.dispatchEvent(new KeyboardEvent(type, {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }));
+      }
+    }, 0);
   }
 
   function armCanonicalization() {
