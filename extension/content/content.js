@@ -24,10 +24,11 @@
   let templatesLoaded = false;
   let lastHookState = '';
   let lastSkipReason = '';
+  let missingComposerPolls = 0;
   // Bump on every content-script change. Chrome keeps serving the cached file
   // until the extension is reloaded, so this is the only way to tell from the
   // page console whether the code under test is actually the code running.
-  const BUILD = '2026-08-09a';
+  const BUILD = '2026-08-09b';
   let enabled = true;
   let inputElement = null;
   let responseObserver = null;
@@ -205,12 +206,20 @@
     if (state === lastHookState) return;
     lastHookState = state;
     if (!input) {
+      // The composer renders after document_idle, so the first few misses are
+      // normal. Only a miss that persists across re-hooks is a real failure.
+      missingComposerPolls += 1;
+      if (missingComposerPolls < 3) {
+        lastHookState = '';
+        return;
+      }
       console.warn(
         `[GPTWall] No composer found on ${siteConfig.name}. Nothing can be intercepted.`,
         { triedInputSelectors: siteConfig.inputSelectors },
       );
       return;
     }
+    missingComposerPolls = 0;
     if (!send) {
       console.warn(
         `[GPTWall] Composer hooked on ${siteConfig.name}, but no send button matched.`
@@ -243,7 +252,7 @@
       reportHookState({ input: null, send: null });
       return;
     }
-    const nextSendButton = findElement(siteConfig.sendSelectors);
+    const nextSendButton = findSendButton(nextInput, siteConfig.sendSelectors);
     reportHookState({ input: nextInput, send: nextSendButton });
     const nextForm = nextInput.closest('form');
     if (nextInput === inputElement && nextSendButton === sendButton && nextForm === formElement) return;
@@ -1638,6 +1647,18 @@
 
   // ─── Site Detection ──────────────────────────────────────────────────────────
 
+  // Appended to every site's own selectors. Matching an exact aria-label string
+  // breaks the moment a site adjusts its copy — which is how Claude's send
+  // button went unhooked — so these match on substance instead, and are tried
+  // only after the site-specific list.
+  const SEND_FALLBACK_SELECTORS = [
+    'button[data-testid*="send" i]',
+    'button[aria-label*="send" i]',
+    'form button[type="submit"]',
+    'fieldset button[type="submit"]',
+    'button[type="submit"]',
+  ];
+
   const SITE_CONFIGS = {
     'chatgpt.com': {
       name: 'ChatGPT',
@@ -1724,6 +1745,14 @@
     },
   };
 
+  for (const config of Object.values(SITE_CONFIGS)) {
+    if (!config) continue;
+    config.sendSelectors = [
+      ...config.sendSelectors,
+      ...SEND_FALLBACK_SELECTORS.filter(selector => !config.sendSelectors.includes(selector)),
+    ];
+  }
+
   SITE_CONFIGS['chat.openai.com'] = SITE_CONFIGS['chatgpt.com'];
 
   function detectSite() {
@@ -1731,9 +1760,41 @@
     return SITE_CONFIGS[hostname] || null;
   }
 
-  function findElement(selectors) {
+  /**
+   * Locate the send control.
+   *
+   * The site's own selectors are specific enough to search the whole document.
+   * The generic fallbacks are not — `button[type="submit"]` would happily match
+   * an unrelated form, and hooking that would preventDefault a button we have
+   * no business touching — so they are only honoured near the composer.
+   */
+  function findSendButton(composer, selectors) {
+    const specific = selectors.filter(selector => !SEND_FALLBACK_SELECTORS.includes(selector));
+    const direct = findElement(specific);
+    if (direct) return direct;
+    for (const scope of composerScopes(composer)) {
+      const scoped = findElement(SEND_FALLBACK_SELECTORS, scope);
+      if (scoped) return scoped;
+    }
+    return null;
+  }
+
+  /** The composer's form, then a few ancestors, nearest first. */
+  function composerScopes(composer) {
+    const scopes = [];
+    const form = composer?.closest('form');
+    if (form) scopes.push(form);
+    let node = composer?.parentElement;
+    for (let depth = 0; node && depth < 5; depth += 1) {
+      if (!scopes.includes(node)) scopes.push(node);
+      node = node.parentElement;
+    }
+    return scopes;
+  }
+
+  function findElement(selectors, root = document) {
     for (const sel of selectors) {
-      const candidates = document.querySelectorAll(sel);
+      const candidates = root.querySelectorAll(sel);
       for (const element of candidates) {
         const rect = element.getBoundingClientRect();
         const style = getComputedStyle(element);
