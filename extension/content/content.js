@@ -22,6 +22,12 @@
   let customTemplates = [];
   let templateOverrides = {};
   let templatesLoaded = false;
+  let lastHookState = '';
+  let lastSkipReason = '';
+  // Bump on every content-script change. Chrome keeps serving the cached file
+  // until the extension is reloaded, so this is the only way to tell from the
+  // page console whether the code under test is actually the code running.
+  const BUILD = '2026-08-09a';
   let enabled = true;
   let inputElement = null;
   let responseObserver = null;
@@ -70,7 +76,7 @@
     siteConfig = detectSite();
     if (!siteConfig) return;
 
-    console.log(`[GPTWall] Activated on ${siteConfig.name}`);
+    console.log(`[GPTWall] Activated on ${siteConfig.name} · build ${BUILD}`);
 
     // Load policies, templates, and enabled state from storage
     chrome.storage.local.get(['records', 'gptwall_enabled', 'customTemplates', 'templateOverrides', 'toolbarMinimized', 'toolbarPosition', 'backend', 'gptwall_always_allow'], (result) => {
@@ -187,10 +193,58 @@
 
   // ─── Input Interception ──────────────────────────────────────────────────────
 
+  /**
+   * Report which composer parts were located, once per distinct outcome.
+   *
+   * hookInput() runs every 2s, so this stays quiet until something actually
+   * changes. It is the difference between "the extension ignores me" and a
+   * specific selector that stopped matching after a site redesign.
+   */
+  function reportHookState({ input, send }) {
+    const state = `${describeElement(input)}|${describeElement(send)}`;
+    if (state === lastHookState) return;
+    lastHookState = state;
+    if (!input) {
+      console.warn(
+        `[GPTWall] No composer found on ${siteConfig.name}. Nothing can be intercepted.`,
+        { triedInputSelectors: siteConfig.inputSelectors },
+      );
+      return;
+    }
+    if (!send) {
+      console.warn(
+        `[GPTWall] Composer hooked on ${siteConfig.name}, but no send button matched.`
+        + ' Enter is still intercepted; clicking send is not.',
+        { composer: describeElement(input), triedSendSelectors: siteConfig.sendSelectors },
+      );
+      return;
+    }
+    console.log(`[GPTWall] Composer and send button hooked on ${siteConfig.name}.`, {
+      composer: describeElement(input),
+      send: describeElement(send),
+    });
+  }
+
+  function describeElement(element) {
+    if (!element) return 'none';
+    const id = element.id ? `#${element.id}` : '';
+    const classes = typeof element.className === 'string' && element.className
+      ? `.${element.className.trim().split(/\s+/).slice(0, 3).join('.')}`
+      : '';
+    const label = element.getAttribute?.('aria-label');
+    return `${element.tagName.toLowerCase()}${id}${classes}${label ? `[aria-label="${label}"]` : ''}`;
+  }
+
   function hookInput() {
     const nextInput = findElement(siteConfig.inputSelectors);
-    if (!nextInput) return;
+    if (!nextInput) {
+      // Without a composer nothing is hooked at all, yet the toolbar still
+      // renders — which reads as "the extension is on but ignores me". Say so.
+      reportHookState({ input: null, send: null });
+      return;
+    }
     const nextSendButton = findElement(siteConfig.sendSelectors);
+    reportHookState({ input: nextInput, send: nextSendButton });
     const nextForm = nextInput.closest('form');
     if (nextInput === inputElement && nextSendButton === sendButton && nextForm === formElement) return;
 
@@ -221,17 +275,25 @@
   }
 
   function needsProcessing() {
-    if (!enabled || !inputElement) return false;
+    lastSkipReason = processingSkipReason();
+    return lastSkipReason === '';
+  }
+
+  /** Empty string means "intercept"; anything else is why the send passed through. */
+  function processingSkipReason() {
+    if (!enabled) return 'GPTWall is switched off';
+    if (!inputElement) return 'no composer is hooked on this page';
     const text = siteConfig.getInputText(inputElement).trim();
-    if (!text) return false;
-    if (text === protectedSnapshot) return false;
+    if (!text) return 'getInputText read the composer as empty';
+    if (text === protectedSnapshot) return 'this exact text was already protected';
     // If text starts with %, it has a template that hasn't been expanded yet
-    if (text.startsWith('%')) return true;
-    if (!policies.some(policy => policy?.done === true)) return false;
+    if (text.startsWith('%')) return '';
+    if (!policies.some(policy => policy?.done === true)) return 'no policy is active';
     // Model backends may find semantic entities the lightweight live pass does
     // not. Built-in mode can trust a current live plan and avoid needless work.
-    if (backend !== 'ner') return true;
-    return liveLintPlan.text === text ? liveLintPlan.matches.length > 0 : true;
+    if (backend !== 'ner') return '';
+    if (liveLintPlan.text !== text) return '';
+    return liveLintPlan.matches.length > 0 ? '' : 'the live lint found nothing to protect in this text';
   }
 
   /** The document-level listener must ignore keys outside the composer. */
@@ -241,7 +303,17 @@
   }
 
   async function handleKeydown(e) {
-    if (!composerContains(e.target)) return;
+    if (!composerContains(e.target)) {
+      // The listener is on the document, so a key that never resolves to the
+      // composer means the hooked element is not the one receiving input.
+      if (e.key === 'Enter' && inputElement) {
+        console.debug('[GPTWall] Enter ignored: it did not originate inside the hooked composer.', {
+          hooked: describeElement(inputElement),
+          received: describeElement(e.target instanceof Element ? e.target : null),
+        });
+      }
+      return;
+    }
     if (Date.now() < bypassUntil) return;
 
     // Template picking owns the arrow keys, Tab, Enter, and Escape while the
@@ -282,6 +354,7 @@
         closeReview();
       }
       if (!needsProcessing()) {
+        console.debug(`[GPTWall] Enter passed through — ${lastSkipReason}.`);
         armCanonicalization();
         pendingReview = false;
         updateToolbar();
@@ -315,6 +388,7 @@
       closeReview();
     }
     if (!needsProcessing()) {
+      console.debug(`[GPTWall] Send click passed through — ${lastSkipReason}.`);
       armCanonicalization();
       pendingReview = false;
       updateToolbar();
