@@ -6,11 +6,23 @@
  * and final-send review use exactly the same policy semantics.
  */
 
+import {
+  adaptReplacementCase,
+  findOccurrences,
+  generalizeLabel,
+  humanizeType,
+  normalizeType,
+  typesMatch,
+} from './policy-matching.js';
+
+// Re-exported so the content script, which can only reach this module through a
+// single dynamic import, shares one definition of these primitives.
+export { adaptReplacementCase, findOccurrences, generalizeLabel, humanizeType, normalizeType, typesMatch };
+
 const LOW_CONFIDENCE_THRESHOLD = 0.8;
 // Alias-based anonymization and replacement remain recoverable through the
 // conversation map. These methods intentionally discard or perturb detail.
 const IRREVERSIBLE_METHODS = new Set(['mask', 'noisify', 'fuzzy', 'fuzzify']);
-const GENERIC_TYPE_WORDS = new Set(['data', 'detail', 'entity', 'information', 'number', 'value']);
 
 export function buildProtectionPlan(options = {}) {
   const text = String(options.text || '');
@@ -148,7 +160,9 @@ function collectPolicyTargets(text, nodes, policy, backend, globallyAllowed) {
 
   for (const value of fieldValues(fields, 'label_pos')) {
     const key = normalizeValue(value);
-    if (!key || allowed.has(key) || !normalizeValue(text).includes(key)) continue;
+    // Presence is probed with the same matcher that later resolves ranges, so
+    // this guard can never disagree with what actually gets protected.
+    if (!key || allowed.has(key) || findOccurrences(text, value).length === 0) continue;
     const node = nodes.find(item => normalizeValue(item?.id) === key);
     targets.set(key, {
       value,
@@ -211,18 +225,6 @@ function selectCandidateGroups(candidates) {
   return selected.sort((left, right) => left.start - right.start);
 }
 
-function findOccurrences(text, value) {
-  const ranges = [];
-  const query = normalizeValue(value);
-  const haystack = text.toLocaleLowerCase();
-  let cursor = 0;
-  while (query && (cursor = haystack.indexOf(query, cursor)) !== -1) {
-    ranges.push({ start: cursor, end: cursor + String(value).length });
-    cursor += Math.max(String(value).length, 1);
-  }
-  return ranges;
-}
-
 function policyApplies(policy, nodes) {
   const contexts = Array.isArray(policy.context) ? policy.context.filter(Boolean) : [];
   if (contexts.length === 0) return true;
@@ -261,7 +263,7 @@ function estimateConfidence(node, backend) {
   if (Number.isFinite(provided)) return Math.max(0, Math.min(1, provided));
   if (backend && backend !== 'ner') return 0.84;
   const type = normalizeType(node?.type);
-  if (['email', 'phone', 'ssn', 'credit card', 'api key', 'url', 'ip address'].includes(type)) return 0.98;
+  if (['email', 'phone', 'ssn', 'credit card', 'api key', 'url', 'ip_address'].includes(type)) return 0.98;
   if (['money', 'percentage', 'date'].includes(type)) return 0.9;
   if (type === 'organization') return 0.82;
   if (type === 'person' || type === 'location') return 0.72;
@@ -281,36 +283,6 @@ function typeValues(fields, label) {
     .flatMap(field => Array.isArray(field.data) ? field.data : [])
     .filter(item => (item?.label || 'pos') === label)
     .map(item => item?.val));
-}
-
-function typesMatch(left, right) {
-  const a = normalizeType(left);
-  const b = normalizeType(right);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const bWords = new Set(b.split(' '));
-  return a.split(' ').some(word => bWords.has(word) && !GENERIC_TYPE_WORDS.has(word));
-}
-
-export function normalizeType(type) {
-  const value = humanizeType(type);
-  if (/\b(person|personal name|person name|employee name|name)\b/.test(value)) return 'person';
-  if (/\b(email|email address)\b/.test(value)) return 'email';
-  if (/\b(phone|telephone)\b/.test(value)) return 'phone';
-  if (/\b(amount|currency|price|revenue|salary|cost|budget|money)\b/.test(value)) return 'money';
-  if (/\b(year|date|birthday|timestamp|time)\b/.test(value)) return 'date';
-  if (/\bage\b/.test(value)) return 'age';
-  if (/\b(location|city|country|state|province|region)\b/.test(value)) return 'location';
-  if (/\b(company|organisation|organization)\b/.test(value)) return 'organization';
-  return value;
-}
-
-export function humanizeType(type) {
-  return String(type || 'sensitive data')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
 }
 
 function normalizedSet(values) {

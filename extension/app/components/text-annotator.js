@@ -2,6 +2,7 @@
 
 import { getState, setState } from '../../lib/store.js';
 import { snowball, getTargets } from '../../lib/privacy-engine.js';
+import { findOccurrences } from '../../lib/policy-matching.js';
 
 let container = null;
 let selectionData = '';
@@ -115,14 +116,8 @@ export function buildAnnotatedHtml(text, prompt, posExamples, negExamples, sugge
 function applyHighlights(text, spans) {
   const candidates = [];
   for (const span of spans) {
-    const needle = String(span.text || '');
-    if (!needle) continue;
-    const haystack = text.toLocaleLowerCase();
-    const query = needle.toLocaleLowerCase();
-    let index = 0;
-    while ((index = haystack.indexOf(query, index)) !== -1) {
-      candidates.push({ ...span, start: index, end: index + needle.length });
-      index += Math.max(needle.length, 1);
+    for (const range of findOccurrences(text, span.text)) {
+      candidates.push({ ...span, ...range });
     }
   }
 

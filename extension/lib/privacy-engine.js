@@ -4,24 +4,19 @@
  * dashboard. Keep this module deterministic wherever it feeds authoring UI.
  */
 
+import {
+  adaptReplacementCase,
+  escapeRegex,
+  findOccurrences,
+  generalizeLabel,
+  humanizeType,
+  normalizeType,
+  typesMatch,
+} from './policy-matching.js';
+
 const EPSILON = 1.0;
 const SENSITIVITY = 1.0;
 const TOP_K = 3;
-
-const TYPE_ALIASES = new Map([
-  ['name', 'person'],
-  ['personal name', 'person'],
-  ['person name', 'person'],
-  ['employee name', 'person'],
-  ['email address', 'email'],
-  ['phone number', 'phone'],
-  ['telephone number', 'phone'],
-  ['ip address', 'ip_address'],
-  ['postal address', 'address'],
-  ['street address', 'address'],
-  ['company', 'organization'],
-  ['organisation', 'organization'],
-]);
 
 const GENERIC_TYPE_WORDS = new Set([
   'data', 'detail', 'details', 'entity', 'information', 'number', 'value',
@@ -107,10 +102,11 @@ export function getTargets(graph, policy, sourceText = '') {
   const targets = [];
 
   // A user's selected value remains valid even when an extractor does not
-  // classify it as a graph node. This mirrors live content-script enforcement.
-  const source = normalizeValue(sourceText);
+  // classify it as a graph node. Presence is probed with the same matcher the
+  // content script uses, so authoring coverage cannot promise more than
+  // enforcement delivers.
   for (const value of fieldValues(fields, 'label_pos')) {
-    if (source && source.includes(normalizeValue(value))) targets.push(value);
+    if (findOccurrences(sourceText, value).length > 0) targets.push(value);
   }
 
   for (const node of nodes) {
@@ -208,7 +204,11 @@ export function applyPolicyPreview(text, graph, policy, prompt = null) {
     const replacement = previewReplacement(target.id, target.type, policy, counters);
     const regex = new RegExp(escapeRegex(target.id), 'gi');
     if (!regex.test(transformed)) continue;
-    transformed = transformed.replace(regex, replacement);
+    // The callback form adapts each occurrence to its own casing and keeps a
+    // substitute containing `$&` or `$1` from being read as a replacement
+    // pattern, which would re-emit the value the policy is meant to remove.
+    transformed = transformed.replace(regex, occurrence =>
+      adaptReplacementCase(replacement, occurrence, policy));
     replacements.push({ original: target.id, replacement, type: target.type });
   }
 
@@ -387,30 +387,6 @@ function typeSet(fields, label) {
     .filter(Boolean));
 }
 
-function typesMatch(left, right) {
-  const a = normalizeType(left);
-  const b = normalizeType(right);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  // Fine-grained authoring labels should still match the content script's
-  // broader local NER types (personal_name -> person, revenue_amount -> money).
-  const aWords = new Set(a.split(' '));
-  const bWords = new Set(b.split(' '));
-  return [...aWords].some(word => bWords.has(word) && !GENERIC_TYPE_WORDS.has(word));
-}
-
-function normalizeType(type) {
-  let value = humanizeType(type);
-  for (const [alias, canonical] of TYPE_ALIASES) {
-    if (value === alias || value.includes(alias)) return canonical;
-  }
-  if (/\b(amount|currency|price|revenue|salary|cost|budget|money)\b/.test(value)) return 'money';
-  if (/\b(year|date|birthday|birth year|timestamp|time)\b/.test(value)) return 'date';
-  if (/\b(age)\b/.test(value)) return 'age';
-  if (/\b(location|city|country|state|province|region)\b/.test(value)) return 'location';
-  return value;
-}
-
 function previewReplacement(value, type, policy, counters) {
   const method = policy?.method || 'anonymize';
   const parameter = String(policy?.param || '').trim();
@@ -429,7 +405,7 @@ function previewReplacement(value, type, policy, counters) {
     }
     case 'fuzzy':
     case 'fuzzify':
-      return fuzzyLabel(type);
+      return generalizeLabel(type);
     case 'anonymize':
     default: {
       const key = normalizeType(type) || 'sensitive data';
@@ -451,29 +427,10 @@ function noisifyNumericSeeded(label, percent, seed) {
   }
 }
 
-function fuzzyLabel(type) {
-  const normalized = normalizeType(type);
-  if (normalized === 'location') return '[General area]';
-  if (normalized === 'date') return '[Approximate date]';
-  if (normalized === 'age') return '[Age range]';
-  if (normalized === 'money') return '[Approximate amount]';
-  if (normalized === 'person') return '[Person]';
-  if (normalized === 'organization') return '[Organization]';
-  return `[General ${humanizeType(type)}]`;
-}
-
 function friendlyTypeList(types) {
   const labels = uniqueStrings(types.map(humanizeType));
   if (labels.length <= 2) return labels.join(' & ');
   return `${labels.slice(0, 2).join(', ')} +${labels.length - 2}`;
-}
-
-function humanizeType(type) {
-  return String(type || 'sensitive data')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
 }
 
 function normalizeValue(value) {
@@ -495,10 +452,6 @@ function uniqueStrings(values) {
 
 function capitalize(value) {
   return value ? value[0].toUpperCase() + value.slice(1) : '';
-}
-
-function escapeRegex(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function argsort(values) {

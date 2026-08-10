@@ -10,6 +10,8 @@ for (const path of [
   manifest.background.service_worker,
   'app/app.html',
   'content/conversation-scope.js',
+  'lib/ner.js',
+  'lib/policy-matching.js',
   'lib/protection-plan.js',
   'popup/policy-view.js',
   'popup/template-view.js',

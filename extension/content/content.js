@@ -37,6 +37,11 @@
   let bypassUntil = 0;
   let backendModulePromise = null;
   let planModulePromise = null;
+  let nerModulePromise = null;
+  // Resolved lib/protection-plan.js namespace. It is loaded before any
+  // protection plan can exist, so synchronous render paths can read the shared
+  // type helpers it re-exports.
+  let policyMatching = null;
   const conversationTools = window.__gptwall_conversations;
   let conversationIdentity = conversationTools.getConversationIdentity(location);
   let canonicalizationDeadline = 0;
@@ -120,6 +125,9 @@
     hookInput();
     watchResponses();
     scheduleLiveLint();
+    // Warm the shared modules so the first interception is not also their first
+    // load, and so synchronous render paths always find `policyMatching`.
+    getPlanModule().catch(error => console.warn('[GPTWall] Shared policy module unavailable.', error));
 
     // Re-hook periodically since SPAs rebuild both composers and send buttons.
     setInterval(() => {
@@ -312,7 +320,6 @@
       mode: 'final',
       composerText,
       text,
-      graph,
       plan,
       templateExpanded,
     });
@@ -332,13 +339,27 @@
 
   async function getPlanModule() {
     if (!planModulePromise) {
-      planModulePromise = import(chrome.runtime.getURL('lib/protection-plan.js'));
+      planModulePromise = import(chrome.runtime.getURL('lib/protection-plan.js'))
+        .then(module => { policyMatching = module; return module; });
     }
     return planModulePromise;
   }
 
+  /**
+   * Built-in detection comes from the same module the dashboard uses. Keeping a
+   * second copy here let the two drift, so a policy could preview as protective
+   * in the studio and then match nothing at send time.
+   */
+  async function extractEntitiesShared(text) {
+    if (!nerModulePromise) {
+      nerModulePromise = import(chrome.runtime.getURL('lib/ner.js'));
+    }
+    const module = await nerModulePromise;
+    return module.extractEntities(text);
+  }
+
   async function extractGraphConfigured(text) {
-    if (backend === 'ner') return extractEntitiesLocal(text);
+    if (backend === 'ner') return extractEntitiesShared(text);
     try {
       if (!backendModulePromise) {
         backendModulePromise = import(chrome.runtime.getURL('lib/backend.js'));
@@ -348,7 +369,7 @@
     } catch (error) {
       console.warn('[GPTWall] Configured backend failed; using built-in detection.', error);
       showNotification('On-device model unavailable; used built-in detection for this prompt.');
-      return extractEntitiesLocal(text);
+      return extractEntitiesShared(text);
     }
   }
 
@@ -457,10 +478,10 @@
     }
 
     try {
-      const planner = await getPlanModule();
+      const [planner, graph] = await Promise.all([getPlanModule(), extractEntitiesShared(text)]);
       const plan = planner.buildProtectionPlan({
         text,
-        graph: extractEntitiesLocal(text),
+        graph,
         policies,
         backend: 'ner',
         alwaysAllowedValues,
@@ -484,7 +505,6 @@
         mode: 'lint',
         composerText: plan.text,
         text: plan.text,
-        graph: extractEntitiesLocal(plan.text),
         plan,
         templateExpanded: false,
       });
@@ -499,22 +519,19 @@
     inputElement.classList.toggle('gptwall-lint-fallback', inputElement.tagName === 'TEXTAREA');
     if (!globalThis.CSS?.highlights || typeof globalThis.Highlight !== 'function' || inputElement.tagName === 'TEXTAREA') return;
 
+    if (!policyMatching) return;
     const ranges = [];
     const tokens = [...new Set(matches.filter(match => !match.allowedOnce).map(match => match.original).filter(Boolean))];
     const walker = document.createTreeWalker(inputElement, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
       const source = node.textContent || '';
-      const haystack = source.toLocaleLowerCase();
       for (const token of tokens) {
-        const query = token.toLocaleLowerCase();
-        let index = 0;
-        while (query && (index = haystack.indexOf(query, index)) !== -1) {
+        for (const span of policyMatching.findOccurrences(source, token)) {
           const range = new Range();
-          range.setStart(node, index);
-          range.setEnd(node, index + token.length);
+          range.setStart(node, span.start);
+          range.setEnd(node, span.end);
           ranges.push(range);
-          index += token.length;
         }
       }
     }
@@ -532,7 +549,6 @@
       mode: 'lint',
       composerText: siteConfig.getInputText(inputElement),
       text: liveLintPlan.text,
-      graph: extractEntitiesLocal(liveLintPlan.text),
       plan: liveLintPlan,
       templateExpanded: false,
     }));
@@ -552,9 +568,13 @@
         replacement = reserveReplacement(replacement, match.original, reserved, counters);
         plannedByDecision.set(reuseKey, replacement);
       }
+      // Applied after reuse so every occurrence agrees with its own casing
+      // while still resolving to one planned substitute.
+      const emitted = policyMatching.adaptReplacementCase(replacement, match.original, match);
       reserved.set(replacement, match.original);
-      match.replacement = replacement;
-      match.suggestedReplacement = replacement;
+      reserved.set(emitted, match.original);
+      match.replacement = emitted;
+      match.suggestedReplacement = emitted;
       match.edited = false;
       match.allowedOnce = sourceMatch.allowedOnce || allowOnceMatchIds.has(match.id);
       return match;
@@ -576,12 +596,12 @@
         return entity.replace(/[\p{L}\p{N}]/gu, () => character);
       }
       case 'replace':
-        return String(match.param || '').trim() || `[Synthetic ${humanizeTypeLocal(type)}]`;
+        return String(match.param || '').trim() || `[Synthetic ${humanizeType(type)}]`;
       case 'noisify':
         return suggestNoisifiedValue(entity, Number(match.param) || 10, type);
       case 'fuzzify':
       case 'fuzzy':
-        return generalizeEntity(type);
+        return policyMatching.generalizeLabel(type);
       case 'anonymize':
       default:
         return nextAnonLabel(type, counters);
@@ -590,10 +610,10 @@
 
   function suggestNoisifiedValue(entity, percent, type) {
     const match = String(entity).match(/[-+]?\d[\d,]*(?:\.\d+)?/);
-    if (!match) return `[Similar ${humanizeTypeLocal(type)}]`;
+    if (!match) return `[Similar ${humanizeType(type)}]`;
     const raw = match[0];
     const value = Number(raw.replace(/,/g, ''));
-    if (!Number.isFinite(value)) return `[Approximate ${humanizeTypeLocal(type)}]`;
+    if (!Number.isFinite(value)) return `[Approximate ${humanizeType(type)}]`;
     const delta = value * (Math.random() - 0.5) * 2 * Math.abs(percent) / 100;
     const decimals = raw.includes('.') ? raw.split('.')[1].length : 0;
     const formatted = new Intl.NumberFormat('en-US', {
@@ -605,9 +625,9 @@
   }
 
   function nextAnonLabel(type, counters) {
-    const key = normalizeTypeLocal(type) || 'sensitive data';
+    const key = policyMatching.normalizeType(type) || 'sensitive data';
     counters[key] = (counters[key] || 0) + 1;
-    return `[${humanizeTypeLocal(type).replace(/\b\w/g, letter => letter.toUpperCase())}_${counters[key]}]`;
+    return `[${humanizeType(type).replace(/\b\w/g, letter => letter.toUpperCase())}_${counters[key]}]`;
   }
 
   function reserveReplacement(value, original, reserved, counters) {
@@ -702,7 +722,7 @@
     return `
       <article class="gptwall-review-match ${match.allowedOnce ? 'is-allowed' : ''}">
         <div class="gptwall-match-heading">
-          <div><mark>${escapeHtml(match.original)}</mark><small>${escapeHtml(humanizeTypeLocal(match.type))} · ${confidence}% confidence</small></div>
+          <div><mark>${escapeHtml(match.original)}</mark><small>${escapeHtml(humanizeType(match.type))} · ${confidence}% confidence</small></div>
           ${match.allowedOnce ? '<span class="gptwall-risk-chip is-safe">Allowed once</span>' : ''}
         </div>
         ${match.risks.length ? `<div class="gptwall-risk-list">${match.risks.map(risk => `<span class="gptwall-risk-chip" title="${escapeAttribute(risk.detail)}">${escapeHtml(risk.label)}</span>`).join('')}</div>` : '<div class="gptwall-risk-list"><span class="gptwall-risk-chip is-safe">Established decision</span></div>'}
@@ -1500,120 +1520,15 @@
     return null;
   }
 
-  // ─── Policy Engine (self-contained for content script) ───────────────────────
+  // ─── Shared type vocabulary ──────────────────────────────────────────────────
 
-  function generalizeEntity(type) {
-    const normalized = normalizeTypeLocal(type);
-    if (normalized === 'location') return '[General area]';
-    if (normalized === 'date') return '[Approximate date]';
-    if (normalized === 'age') return '[Age range]';
-    if (normalized === 'money') return '[Approximate amount]';
-    if (normalized === 'person') return '[Person]';
-    if (normalized === 'organization') return '[Organization]';
-    return `[General ${humanizeTypeLocal(type)}]`;
-  }
-
-  function normalizeTypeLocal(type) {
-    const value = humanizeTypeLocal(type);
-    if (/\b(person|personal name|person name|employee name|name)\b/.test(value)) return 'person';
-    if (/\b(email|email address)\b/.test(value)) return 'email';
-    if (/\b(phone|telephone)\b/.test(value)) return 'phone';
-    if (/\b(amount|currency|price|revenue|salary|cost|budget|money)\b/.test(value)) return 'money';
-    if (/\b(year|date|birthday|timestamp|time)\b/.test(value)) return 'date';
-    if (/\bage\b/.test(value)) return 'age';
-    if (/\b(location|city|country|state|province|region)\b/.test(value)) return 'location';
-    if (/\b(company|organisation|organization)\b/.test(value)) return 'organization';
-    return value;
-  }
-
-  function humanizeTypeLocal(type) {
+  /**
+   * Presentation-only label cleanup. Every semantic decision (normalizeType,
+   * generalizeLabel, findOccurrences) goes through `policyMatching` so the
+   * composer and the dashboard cannot disagree about what a policy targets.
+   */
+  function humanizeType(type) {
     return String(type || 'sensitive data').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-  }
-
-  // ─── NER (self-contained for content script) ─────────────────────────────────
-
-  const NER_PATTERNS = [
-    { type: 'email', regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g },
-    { type: 'phone', regex: /\b(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)?\d{3}[-.\s]?\d{4}\b/g },
-    { type: 'ssn', regex: /\b\d{3}-\d{2}-\d{4}\b/g },
-    { type: 'credit_card', regex: /\b(?:\d[ -]*?){13,19}\b/g },
-    { type: 'api_key', regex: /\b(?:sk|pk)-[A-Za-z0-9_-]{16,}\b/g },
-    { type: 'url', regex: /\bhttps?:\/\/[^\s<>"']+/gi },
-    { type: 'money', regex: /(?:[$€£¥]\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|EUR|GBP|million|billion|thousand))\b/gi },
-    { type: 'percentage', regex: /\b\d+(?:\.\d+)?%\b/g },
-    { type: 'date', regex: /\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b/g },
-    { type: 'date', regex: /\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.?\s+\d{1,2}(?:,?\s+\d{4})?\b/gi },
-    { type: 'year', regex: /\b(?:19|20)\d{2}\b/g },
-    { type: 'ip_address', regex: /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g },
-    { type: 'postal_address', regex: /\b\d{1,6}\s+[A-Z][A-Za-z0-9.'-]*(?:\s+[A-Z][A-Za-z0-9.'-]*){0,4}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way)\.?\b/g },
-    { type: 'organization', regex: /\b[A-Z][A-Za-z&']+(?: [A-Z][A-Za-z&']+)* (?:Inc|Corp|LLC|Ltd|Co|Company|Foundation|University|Hospital)\b\.?/g },
-  ];
-
-  const NAMES = new Set([
-    'james','john','robert','michael','david','william','richard','joseph','thomas','charles',
-    'christopher','daniel','matthew','anthony','mark','steven','paul','andrew','joshua','kevin',
-    'brian','george','timothy','ronald','edward','jason','jeffrey','ryan','jacob','nicholas',
-    'eric','jonathan','stephen','justin','scott','brandon','benjamin','samuel','alexander',
-    'patrick','jack','mary','patricia','jennifer','linda','barbara','elizabeth','susan','jessica',
-    'sarah','karen','lisa','nancy','margaret','sandra','ashley','emily','donna','michelle',
-    'carol','amanda','melissa','stephanie','rebecca','sharon','laura','kathleen','amy','angela',
-    'anna','emma','nicole','helen','samantha','katherine','christine','rachel','catherine','maria',
-    'heather','diane','ruth','julie','olivia','victoria','kelly','lauren','alice','bob','charlie',
-    'diana','eve','grace','hannah','julia',
-  ]);
-
-  const SKIP = new Set([
-    'the','a','an','and','or','but','in','on','at','to','for','of','with','by','from','is','are',
-    'was','were','be','have','has','had','do','does','did','will','would','could','should','may',
-    'can','must','i','we','you','he','she','it','they','me','us','him','her','them','my','our',
-    'your','his','its','their','this','that','these','those','what','which','who','where','when',
-    'how','why','if','then','also','just','not','so','very','all','some','no','new','first','last',
-    'please','note','example','however','also','here','there','hello','hi',
-  ]);
-
-  function extractEntitiesLocal(text) {
-    const entities = new Map();
-
-    for (const { type, regex } of NER_PATTERNS) {
-      const r = new RegExp(regex.source, regex.flags);
-      let m;
-      while ((m = r.exec(text))) {
-        const v = m[0].trim();
-        if (v && !entities.has(v)) entities.set(v, type);
-      }
-    }
-
-    // Person names
-    const words = text.split(/\s+/);
-    for (let i = 0; i < words.length - 1; i++) {
-      const w = words[i].replace(/[^A-Za-z]/g, '');
-      if (NAMES.has(w.toLowerCase())) {
-        const next = words[i + 1].replace(/[^A-Za-z']/g, '');
-        if (next && /^[A-Z]/.test(next) && next.length > 1 && !SKIP.has(next.toLowerCase())) {
-          entities.set(`${w} ${next}`, 'person');
-        }
-        if (/^[A-Z]/.test(w)) entities.set(w, 'person');
-      }
-    }
-
-    // Locations
-    const locRe = /\b(?:in|at|from|near|to)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b/g;
-    let m;
-    while ((m = locRe.exec(text))) {
-      const c = m[1];
-      if (!SKIP.has(c.toLowerCase()) && !NAMES.has(c.toLowerCase())) entities.set(c, 'location');
-    }
-
-    const entries = [...entities.entries()];
-    const nodes = entries
-      .filter(([id, type]) => !entries.some(([otherId, otherType]) =>
-        otherType === type
-        && otherId !== id
-        && otherId.length > id.length
-        && otherId.toLocaleLowerCase().includes(id.toLocaleLowerCase())
-      ))
-      .map(([id, type]) => ({ id, type }));
-    return { nodes, edges: [] };
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────────

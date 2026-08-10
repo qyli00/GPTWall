@@ -2,6 +2,7 @@
 
 import { getState, setState } from '../../lib/store.js';
 import { applyPolicyPreview, snowball } from '../../lib/privacy-engine.js';
+import { findOccurrences } from '../../lib/policy-matching.js';
 
 let container = null;
 
@@ -155,14 +156,10 @@ function highlightTokens(text, tokens, className) {
   const ranges = [];
   const input = String(text || '');
   for (const token of [...new Set(tokens)].sort((a, b) => b.length - a.length)) {
-    const query = token.toLocaleLowerCase();
-    const haystack = input.toLocaleLowerCase();
-    let index = 0;
-    while (query && (index = haystack.indexOf(query, index)) !== -1) {
-      if (!ranges.some(range => index < range.end && index + token.length > range.start)) {
-        ranges.push({ start: index, end: index + token.length });
+    for (const span of findOccurrences(input, token)) {
+      if (!ranges.some(range => span.start < range.end && span.end > range.start)) {
+        ranges.push(span);
       }
-      index += Math.max(token.length, 1);
     }
   }
   ranges.sort((a, b) => a.start - b.start);
